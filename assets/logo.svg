@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 120 120" fill="none" role="img" aria-label="privvy logo">
+  <g stroke="#16181D" stroke-width="9" stroke-linecap="round">
+    <circle cx="64" cy="50" r="22"/>
+    <path d="M42 50 V98"/>
+  </g>
+  <circle cx="64" cy="50" r="8" fill="#30D158"/>
+</svg>

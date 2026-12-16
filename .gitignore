@@ -1,0 +1,4 @@
+/privvy
+/dist/
+*.key
+.DS_Store
