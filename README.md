@@ -32,7 +32,7 @@ Or download the file for your computer from the Releases page:
 
 | Computer | File |
 |---|---|
-| Mac (Apple Silicon and Intel) | `privvy-macos.zip` (the app) or `privvy-macos` (the command) |
+| Mac (Apple Silicon and Intel) | `privvy-macos.zip` (the app) |
 | Windows 10/11 | `privvy-windows-amd64.exe` (or `-arm64`) |
 
 Windows uses the Microsoft Edge WebView2 runtime, which comes with Windows 10 and 11.
