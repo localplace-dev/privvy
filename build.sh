@@ -70,6 +70,12 @@ case "${1:-test}" in
     else
       echo "Not on a Mac: skipping macOS builds."
     fi
+    # Icon, version info and manifest baked into the .exe (rsrc_windows_*.syso).
+    v="${ver#v}"; v="${v%%-*}"
+    go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64,arm64 --manifest gui \
+      --icon assets/app-icon-1024.png --product-name privvy --file-description "privvy private browser" \
+      --product-version "$v.0" --file-version "$v.0" --original-filename privvy.exe \
+      --copyright "Copyright (c) 2026 Bryan Camilo, MIT"
     for arch in amd64 arm64; do
       GOOS=windows GOARCH=$arch go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$ver" \
         -o "dist/privvy-windows-$arch.exe" .
