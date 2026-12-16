@@ -18,7 +18,17 @@ privvy best tacos      search
 
 ## Install
 
-Download the file for your computer from the Releases page:
+One line, no security pop-ups, and you get the `privvy` command:
+
+```
+# Mac
+curl -fsSL https://localplace.dev/privvy/install.sh | sh
+
+# Windows (PowerShell)
+irm https://localplace.dev/privvy/install-windows.txt | iex
+```
+
+Or download the file for your computer from the Releases page:
 
 | Computer | File |
 |---|---|
@@ -26,6 +36,8 @@ Download the file for your computer from the Releases page:
 | Windows 10/11 | `privvy-windows-amd64.exe` (or `-arm64`) |
 
 Windows uses the Microsoft Edge WebView2 runtime, which comes with Windows 10 and 11.
+
+**About the security warning on downloads:** privvy isn't signed with a paid Apple or Microsoft certificate yet, so a downloaded file shows "Apple could not verify…" or "Windows protected your PC". The install commands above avoid it. Otherwise: on a Mac, try to open it once, then System Settings → Privacy & Security → Open Anyway; on Windows, More info → Run anyway.
 
 ## Keys
 
