@@ -83,6 +83,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
 		os.Exit(2)
 	}
+	if len(args) == 2 && args[0] == "--workspace" {
+		// Only localplace's own workspace server, on this computer.
+		u, err := url.Parse(args[1])
+		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Query().Get("t") == "" {
+			fmt.Fprintln(os.Stderr, "privvy: --workspace takes the URL localplace gives it (localplace mcp: workspace_open)")
+			os.Exit(2)
+		}
+		if err := workspace(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "privvy:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	snap, args, isSnap, err := takeSnapshotFlags(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
