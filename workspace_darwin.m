@@ -15,6 +15,7 @@
 @property(strong) NSMutableDictionary<NSString *, NSTabViewItem *> *items;
 @property(strong) NSMutableDictionary<NSString *, WKWebView *> *apps;
 @property NSInteger focusSeq;
+@property NSMutableSet *placed; // splits whose divider we've set once
 @property BOOL lost;
 @end
 
@@ -27,6 +28,7 @@
     self.items = [NSMutableDictionary new];
     self.apps = [NSMutableDictionary new];
     self.focusSeq = -1;
+    self.placed = [NSMutableSet new];
 
     NSRect frame = NSMakeRect(0, 0, 1440, 900);
     self.win = [[NSWindow alloc] initWithContentRect:frame
@@ -109,13 +111,15 @@
             WKWebView *panel = [self webWithURL:tab[@"panel"]];
             [split addArrangedSubview:app];
             [split addArrangedSubview:panel];
+            // Never let the panel collapse to nothing (tabs not on screen when
+            // they're made get no width until shown).
+            [panel.widthAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
+            [app.widthAnchor constraintGreaterThanOrEqualToConstant:320].active = YES;
             [split setHoldingPriority:NSLayoutPriorityDefaultLow forSubviewAtIndex:0];
             [split setHoldingPriority:NSLayoutPriorityDefaultLow + 10 forSubviewAtIndex:1];
             item.view = split;
             [self.tabs addTabViewItem:item];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [split setPosition:MAX(400, split.bounds.size.width - 380) ofDividerAtIndex:0];
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{ [self placeDivider:split]; });
             self.items[name] = item;
             self.apps[name] = app;
         }
@@ -139,6 +143,23 @@
         NSTabViewItem *f = self.items[st[@"focus"]];
         if (f) [self.tabs selectTabViewItem:f];
     }
+}
+
+// placeDivider gives the panel its ~380px once the split has a real width.
+- (void)placeDivider:(NSSplitView *)split {
+    CGFloat w = split.bounds.size.width;
+    if (w < 700 || split.arrangedSubviews.count < 2) return;
+    NSValue *key = [NSValue valueWithNonretainedObject:split];
+    if ([self.placed containsObject:key]) return; // set once; after that it's the user's to drag
+    [split setPosition:w - 380 ofDividerAtIndex:0];
+    [self.placed addObject:key];
+}
+
+- (void)tabView:(NSTabView *)tv didSelectTabViewItem:(NSTabViewItem *)item {
+    NSSplitView *split = (NSSplitView *)item.view;
+    if (![split isKindOfClass:[NSSplitView class]]) return;
+    [split layoutSubtreeIfNeeded];
+    [self placeDivider:split];
 }
 
 - (void)reloadApp:(id)sender {
