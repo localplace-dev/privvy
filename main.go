@@ -10,12 +10,56 @@ package main
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
 )
 
 var version = "dev"
+
+// proxyURL, when set (--proxy socks5://127.0.0.1:PORT), sends every page
+// load through that proxy: localplace Pro uses it to browse through your
+// home machine over Circuit. Empty means a normal direct connection.
+var proxyURL string
+
+// takeProxy pulls --proxy URL (or --proxy=URL) out of args.
+func takeProxy(args []string) ([]string, error) {
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--proxy" && i+1 < len(args):
+			proxyURL = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--proxy="):
+			proxyURL = strings.TrimPrefix(a, "--proxy=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if proxyURL == "" {
+		return rest, nil
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.Scheme != "socks5" || u.Port() == "" || u.Hostname() == "" {
+		return nil, fmt.Errorf("--proxy must look like socks5://127.0.0.1:1080, got %q", proxyURL)
+	}
+	if ip := net.ParseIP(u.Hostname()); ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("--proxy must be on this computer (127.0.0.1)")
+	}
+	return rest, nil
+}
+
+// relaunchArgs are the arguments a new privvy process needs to behave like
+// this one (Windows opens new windows and wipes by relaunching).
+func relaunchArgs() []string {
+	if proxyURL == "" {
+		return nil
+	}
+	return []string{"--proxy", proxyURL}
+}
 
 func init() {
 	// The native window toolkit must run on the process's main thread.
@@ -33,6 +77,11 @@ func main() {
 			fmt.Println("privvy " + version)
 			return
 		}
+	}
+	args, err := takeProxy(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "privvy:", err)
+		os.Exit(2)
 	}
 	start := normalize(strings.Join(args, " "))
 	if start == "" {
@@ -52,6 +101,10 @@ const usage = `privvy - private browser you open from the terminal
 
 Nothing is saved: cookies, cache and history live in memory and are wiped
 when you quit. Trackers and ad networks are blocked. No account, no telemetry.
+
+  privvy --proxy socks5://127.0.0.1:PORT [site]
+                         browse through a local proxy (localplace Pro's
+                         Circuit uses this to browse through your home machine)
 
 Every shortcut is in the menu bar (Help > Keyboard Shortcuts).
 Wipe Now: Cmd/Ctrl-Shift-Delete. Quit wipes everything.`

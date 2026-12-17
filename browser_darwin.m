@@ -6,10 +6,12 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #include <stdlib.h>
 #include "_cgo_export.h"
 
 static WKWebsiteDataStore *gStore;   // shared, in memory only
+static BOOL gViaHome;                // browsing through localplace Circuit (--proxy)
 static WKContentRuleList *gRules;    // tracker blocking
 static NSString *gVersion;
 static NSMutableArray *gWindows;
@@ -97,10 +99,12 @@ static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL acti
     _address.cell.scrollable = YES;
     _address.cell.usesSingleLineMode = YES;
 
-    NSTextField *badge = [NSTextField labelWithString:@"private"];
+    NSTextField *badge = [NSTextField labelWithString:gViaHome ? @"private · via home" : @"private"];
     badge.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
     badge.textColor = [NSColor systemGreenColor];
-    badge.toolTip = @"Nothing is saved. Cookies, cache and history are wiped when privvy quits. Trackers are blocked.";
+    badge.toolTip = gViaHome
+        ? @"Nothing is saved, trackers are blocked, and every page loads through your home machine over localplace Circuit."
+        : @"Nothing is saved. Cookies, cache and history are wiped when privvy quits. Trackers are blocked.";
     badge.translatesAutoresizingMaskIntoConstraints = NO;
 
     for (NSView *v in @[ _back, _forward, _reload, _address, badge ]) [bar addSubview:v];
@@ -370,7 +374,8 @@ static void BuildMenus(PVApp *app) {
     NSApp.helpMenu = help;
 }
 
-int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen) {
+int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen,
+              const char *proxyHost, const char *proxyPort) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -381,6 +386,18 @@ int privvyRun(const char *startURL, const char *rulesJSON, const char *version, 
         }
         gWindows = [NSMutableArray new];
         gStore = [WKWebsiteDataStore nonPersistentDataStore];
+        if (proxyHost && proxyHost[0]) {
+            if (@available(macOS 14.0, *)) {
+                // Every load in every window goes through the SOCKS5 proxy
+                // (localplace Circuit); host names are resolved there too.
+                nw_endpoint_t ep = nw_endpoint_create_host(proxyHost, proxyPort);
+                nw_proxy_config_t pc = nw_proxy_config_create_socksv5(ep);
+                gStore.proxyConfigurations = @[ pc ];
+                gViaHome = YES;
+            } else {
+                return 2;
+            }
+        }
 
         PVApp *app = [PVApp new];
         app.startURL = [NSString stringWithUTF8String:startURL];

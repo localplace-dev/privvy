@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalize(t *testing.T) {
 	cases := map[string]string{
@@ -48,4 +51,25 @@ func TestBlocked(t *testing.T) {
 			t.Errorf("blocked(%q,%q,%q) = %v, want %v", c.host, c.path, c.page, got, c.want)
 		}
 	}
+}
+
+func TestTakeProxy(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		ok   bool
+		rest string
+	}{
+		{[]string{"--proxy", "socks5://127.0.0.1:1080", "example.com"}, true, "example.com"},
+		{[]string{"--proxy=socks5://127.0.0.1:9", "best", "tacos"}, true, "best tacos"},
+		{[]string{"--proxy", "http://127.0.0.1:1080"}, false, ""},
+		{[]string{"--proxy", "socks5://10.0.0.5:1080"}, false, ""},
+		{[]string{"example.com"}, true, "example.com"},
+	} {
+		proxyURL = ""
+		rest, err := takeProxy(c.in)
+		if (err == nil) != c.ok || (c.ok && strings.Join(rest, " ") != c.rest) {
+			t.Errorf("%v: rest=%v err=%v", c.in, rest, err)
+		}
+	}
+	proxyURL = ""
 }

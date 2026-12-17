@@ -4,15 +4,16 @@ package main
 
 /*
 #cgo CFLAGS: -fobjc-arc -mmacosx-version-min=13.0
-#cgo LDFLAGS: -framework Cocoa -framework WebKit -mmacosx-version-min=13.0
+#cgo LDFLAGS: -framework Cocoa -framework WebKit -framework Network -mmacosx-version-min=13.0
 #include <stdlib.h>
-int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen);
+int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen, const char *proxyHost, const char *proxyPort);
 */
 import "C"
 
 import (
 	_ "embed"
 	"errors"
+	"net/url"
 	"unsafe"
 )
 
@@ -26,7 +27,18 @@ func run(start, rules string) error {
 	defer C.free(unsafe.Pointer(cv))
 	ci := C.CBytes(appIcon)
 	defer C.free(ci)
-	if C.privvyRun(cs, cr, cv, ci, C.int(len(appIcon))) != 0 {
+	host, port := "", ""
+	if u, err := url.Parse(proxyURL); err == nil && proxyURL != "" {
+		host, port = u.Hostname(), u.Port()
+	}
+	ch, cp := C.CString(host), C.CString(port)
+	defer C.free(unsafe.Pointer(ch))
+	defer C.free(unsafe.Pointer(cp))
+	switch C.privvyRun(cs, cr, cv, ci, C.int(len(appIcon)), ch, cp) {
+	case 0:
+	case 2:
+		return errors.New("browsing through a proxy needs macOS 14 (Sonoma) or later")
+	default:
 		return errors.New("could not open the browser window")
 	}
 	return nil

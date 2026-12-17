@@ -228,7 +228,11 @@ func run(start, rules string) error {
 	a.forward = a.child("BUTTON", "→", wsTabStop|bsPushButton, idForward)
 	a.reload = a.child("BUTTON", "↻", wsTabStop|bsPushButton, idReload)
 	a.address = a.childEx(0x200 /*WS_EX_CLIENTEDGE*/, "EDIT", "", wsTabStop|esAutoHScroll|wsBorder, idAddress)
-	a.badge = a.child("STATIC", "private", ssCenterImage, 0)
+	badge := "private"
+	if proxyURL != "" {
+		badge = "private · via home"
+	}
+	a.badge = a.child("STATIC", badge, ssCenterImage, 0)
 	a.webHost, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("PrivvyWebHost"))), 0,
 		wsChild|wsVisible|wsClipChildren, 0, 0, 10, 10, a.hwnd, 0, inst, 0)
 	a.editProc, _, _ = pSetWindowLongPtrW.Call(a.address, gwlpWndProc, syscall.NewCallback(editProc))
@@ -238,6 +242,12 @@ func run(start, rules string) error {
 	pUpdateWindow.Call(a.hwnd)
 	a.layout()
 
+	if proxyURL != "" {
+		// WebView2 reads extra browser arguments from this variable when it
+		// starts. Chromium resolves host names at a SOCKS5 proxy, so DNS goes
+		// through the proxy too.
+		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--proxy-server="+proxyURL)
+	}
 	a.web = edge.NewChromium()
 	a.web.DataPath = dir
 	a.web.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny) // no camera/mic/location prompts by default
@@ -380,7 +390,7 @@ func (a *app) command(id int) {
 	case idNewWindow:
 		// Each window is its own process with its own throwaway profile.
 		if exe, err := os.Executable(); err == nil {
-			_ = exec.Command(exe).Start()
+			_ = exec.Command(exe, relaunchArgs()...).Start()
 		}
 	case idClose, idQuit:
 		pDestroyWindow.Call(a.hwnd)
@@ -438,7 +448,7 @@ func (a *app) wipeNow() {
 		cur, _ = wv.GetSource()
 	}
 	if exe, err := os.Executable(); err == nil {
-		args := []string{}
+		args := relaunchArgs()
 		if strings.HasPrefix(cur, "http") {
 			args = append(args, cur)
 		}
