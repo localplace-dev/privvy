@@ -114,6 +114,11 @@
             // Never let the panel collapse to nothing (tabs not on screen when
             // they're made get no width until shown).
             [panel.widthAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
+            // Prefer 380px: weaker than a drag of the divider, stronger than
+            // the app side's wish to keep its width.
+            NSLayoutConstraint *pref = [panel.widthAnchor constraintEqualToConstant:380];
+            pref.priority = NSLayoutPriorityDefaultLow + 5;
+            pref.active = YES;
             [app.widthAnchor constraintGreaterThanOrEqualToConstant:320].active = YES;
             [split setHoldingPriority:NSLayoutPriorityDefaultLow forSubviewAtIndex:0];
             [split setHoldingPriority:NSLayoutPriorityDefaultLow + 10 forSubviewAtIndex:1];
