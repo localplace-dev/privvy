@@ -1,8 +1,11 @@
 <p align="center"><img src="assets/app-icon-1024.png" width="96" alt="privvy"></p>
 
-# privvy
+# privvy, by localplace
 
-**A private web browser you open from the terminal.** One small file. Nothing is kept after you close it.
+**The private browser for testing and everyday browsing.** Every window starts clean and keeps nothing,
+trackers are blocked, and it opens from your terminal or your AI agent. Part of the
+[localplace](https://localplace.dev) ecosystem: `localplace 3000 -privvy` opens your app on your phone
+and in a clean privvy window at once.
 
 ```
 privvy                 open DuckDuckGo
