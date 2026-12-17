@@ -7,6 +7,8 @@ package main
 #cgo LDFLAGS: -framework Cocoa -framework WebKit -framework Network -mmacosx-version-min=13.0
 #include <stdlib.h>
 int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen, const char *proxyHost, const char *proxyPort);
+int privvySnapshot(const char *url, const char *rulesJSON, int width, int height, int fullPage, int waitMs, int timeoutMs,
+                   const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA);
 */
 import "C"
 
@@ -49,4 +51,29 @@ func run(start, rules string) error {
 //export privvyNormalize
 func privvyNormalize(in *C.char) *C.char {
 	return C.CString(normalize(C.GoString(in)))
+}
+
+func snapshot(o snapshotOptions, start, rules string) error {
+	host, port := "", ""
+	if u, err := url.Parse(proxyURL); err == nil && proxyURL != "" {
+		host, port = u.Hostname(), u.Port()
+	}
+	cs, cr, cp, cj, ch, cpo := C.CString(start), C.CString(rules), C.CString(o.png), C.CString(o.report), C.CString(host), C.CString(port)
+	for _, p := range []*C.char{cs, cr, cp, cj, ch, cpo} {
+		defer C.free(unsafe.Pointer(p))
+	}
+	b := func(v bool) C.int {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	switch C.privvySnapshot(cs, cr, C.int(o.width), C.int(o.height), b(o.fullPage), C.int(o.wait), C.int(o.timeout), cp, cj, ch, cpo, b(o.mobile)) {
+	case 0:
+		return nil
+	case 2:
+		return errors.New("browsing through a proxy needs macOS 14 (Sonoma) or later")
+	default:
+		return errors.New("snapshot failed")
+	}
 }

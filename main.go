@@ -83,9 +83,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
 		os.Exit(2)
 	}
+	snap, args, isSnap, err := takeSnapshotFlags(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "privvy:", err)
+		os.Exit(2)
+	}
 	start := normalize(strings.Join(args, " "))
 	if start == "" {
 		start = "https://duckduckgo.com/"
+	}
+	if isSnap {
+		runSnapshot(snap, start)
+		return
 	}
 	if err := run(start, blockRulesJSON()); err != nil {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
@@ -101,6 +110,11 @@ const usage = `privvy - private browser you open from the terminal
 
 Nothing is saved: cookies, cache and history live in memory and are wiped
 when you quit. Trackers and ad networks are blocked. No account, no telemetry.
+
+  privvy --snapshot shot.png [--size 390x844] [--full-page] [--mobile] site
+                         load the page in a hidden clean window and save a
+                         screenshot plus shot.json: console errors, failed
+                         requests, layout problems (macOS; used by localplace)
 
   privvy --proxy socks5://127.0.0.1:PORT [site]
                          browse through a local proxy (localplace Pro's
