@@ -7,7 +7,7 @@ package main
 #cgo LDFLAGS: -framework Cocoa -framework WebKit -framework Network -mmacosx-version-min=13.0
 #include <stdlib.h>
 int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen, const char *proxyHost, const char *proxyPort);
-int privvyWorkspace(const char *stateURL, const void *icon, int iconLen);
+int privvyWorkspace(const char *stateURL, const char *rulesJSON, const void *icon, int iconLen);
 int privvySnapshot(const char *url, const char *rulesJSON, int width, int height, int fullPage, int waitMs, int timeoutMs,
                    const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA, const char *stepsJSON);
 */
@@ -82,9 +82,11 @@ func snapshot(o snapshotOptions, start, rules string) error {
 func workspace(stateURL string) error {
 	cu := C.CString(stateURL)
 	defer C.free(unsafe.Pointer(cu))
+	cr := C.CString(blockRulesJSON()) // private tabs block trackers like any privvy window
+	defer C.free(unsafe.Pointer(cr))
 	ci := C.CBytes(appIcon)
 	defer C.free(ci)
-	if C.privvyWorkspace(cu, ci, C.int(len(appIcon))) != 0 {
+	if C.privvyWorkspace(cu, cr, ci, C.int(len(appIcon))) != 0 {
 		return errors.New("could not open the workspace")
 	}
 	return nil

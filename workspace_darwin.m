@@ -5,10 +5,150 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <stdlib.h>
+#include "_cgo_export.h"
+
+// It's still privvy: the + button (Cmd-T) opens a private browsing tab next
+// to the lanes. Private tabs have their own in-memory session (separate from
+// the lanes, so browsing never touches what you're testing), block trackers,
+// and keep nothing.
+
+static WKContentRuleList *gWSRules;
+
+static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action) {
+    NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tip] target:target action:action];
+    b.bezelStyle = NSBezelStyleTexturedRounded;
+    b.bordered = NO;
+    b.toolTip = tip;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.widthAnchor constraintEqualToConstant:28].active = YES;
+    return b;
+}
+
+@class PVWorkspace;
+
+@interface PVBrowseTab : NSObject <WKNavigationDelegate, WKUIDelegate>
+@property(strong) NSTabViewItem *item;
+@property(strong) WKWebView *web;
+@property(strong) NSTextField *address;
+@property(strong) NSButton *back, *forward;
+@property(weak) PVWorkspace *ws;
+- (instancetype)initWithConfiguration:(WKWebViewConfiguration *)cfg workspace:(PVWorkspace *)ws;
+- (void)focusAddress;
+@end
 
 @interface PVWorkspace : NSObject <NSWindowDelegate, NSTabViewDelegate, NSSplitViewDelegate>
+- (PVBrowseTab *)addBrowseTabWithConfiguration:(WKWebViewConfiguration *)cfg;
+- (void)rebuildBar;
+- (void)removeBrowseTab:(PVBrowseTab *)t;
+@end
+
+@implementation PVBrowseTab
+- (instancetype)initWithConfiguration:(WKWebViewConfiguration *)cfg workspace:(PVWorkspace *)ws {
+    if (!(self = [super init])) return nil;
+    self.ws = ws;
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1000, 700)];
+    self.back = WSButton(@"chevron.left", @"Back (Cmd-[)", self, @selector(goBack:));
+    self.forward = WSButton(@"chevron.right", @"Forward (Cmd-])", self, @selector(goForward:));
+    NSButton *reload = WSButton(@"arrow.clockwise", @"Reload (Cmd-R)", self, @selector(reloadPage:));
+    self.address = [NSTextField new];
+    self.address.placeholderString = @"Search DuckDuckGo or type a site";
+    self.address.bezelStyle = NSTextFieldRoundedBezel;
+    self.address.font = [NSFont systemFontOfSize:13];
+    self.address.target = self;
+    self.address.action = @selector(addressEntered:);
+    self.address.cell.scrollable = YES;
+    self.address.cell.usesSingleLineMode = YES;
+    self.address.translatesAutoresizingMaskIntoConstraints = NO;
+    NSTextField *badge = [NSTextField labelWithString:@"private"];
+    badge.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    badge.textColor = [NSColor systemGreenColor];
+    badge.toolTip = @"A private tab: its own in-memory session, apart from your lanes. Nothing is kept and trackers are blocked.";
+    badge.translatesAutoresizingMaskIntoConstraints = NO;
+    [badge setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+    self.web.navigationDelegate = self;
+    self.web.UIDelegate = self;
+    self.web.allowsBackForwardNavigationGestures = YES;
+    self.web.allowsMagnification = YES;
+    self.web.translatesAutoresizingMaskIntoConstraints = NO;
+    for (NSView *v in @[ self.back, self.forward, reload, self.address, badge, self.web ]) [root addSubview:v];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.back.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8],
+        [self.forward.leadingAnchor constraintEqualToAnchor:self.back.trailingAnchor constant:2],
+        [reload.leadingAnchor constraintEqualToAnchor:self.forward.trailingAnchor constant:2],
+        [self.address.leadingAnchor constraintEqualToAnchor:reload.trailingAnchor constant:8],
+        [badge.leadingAnchor constraintEqualToAnchor:self.address.trailingAnchor constant:10],
+        [badge.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12],
+        [self.address.topAnchor constraintEqualToAnchor:root.topAnchor constant:8],
+        [self.back.centerYAnchor constraintEqualToAnchor:self.address.centerYAnchor],
+        [self.forward.centerYAnchor constraintEqualToAnchor:self.address.centerYAnchor],
+        [reload.centerYAnchor constraintEqualToAnchor:self.address.centerYAnchor],
+        [badge.centerYAnchor constraintEqualToAnchor:self.address.centerYAnchor],
+        [self.web.topAnchor constraintEqualToAnchor:self.address.bottomAnchor constant:8],
+        [self.web.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [self.web.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [self.web.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+    ]];
+    self.item = [[NSTabViewItem alloc] initWithIdentifier:[NSString stringWithFormat:@"private-%p", self]];
+    self.item.label = @"New private tab";
+    self.item.toolTip = badge.toolTip;
+    self.item.view = root;
+    [self sync];
+    return self;
+}
+- (void)focusAddress {
+    [self.address.window makeFirstResponder:self.address];
+    [self.address selectText:nil];
+}
+- (void)load:(NSString *)typed {
+    char *out = privvyNormalize((char *)typed.UTF8String);
+    NSString *s = out ? [NSString stringWithUTF8String:out] : @"";
+    free(out);
+    NSURL *u = s.length ? [NSURL URLWithString:s] : nil;
+    if (!u) { NSBeep(); return; }
+    [self.web loadRequest:[NSURLRequest requestWithURL:u]];
+    [self.web.window makeFirstResponder:self.web];
+}
+- (void)sync {
+    if (self.address.window.firstResponder != self.address.currentEditor)
+        self.address.stringValue = self.web.URL.absoluteString ?: @"";
+    NSString *t = self.web.title.length ? self.web.title : (self.web.URL.host ?: @"New private tab");
+    if (t.length > 28) t = [[t substringToIndex:27] stringByAppendingString:@"…"];
+    if (![self.item.label isEqualToString:t]) { self.item.label = t; [self.ws rebuildBar]; }
+    self.back.enabled = self.web.canGoBack;
+    self.forward.enabled = self.web.canGoForward;
+}
+- (void)addressEntered:(id)s { [self load:self.address.stringValue]; }
+- (void)goBack:(id)s { [self.web goBack]; }
+- (void)goForward:(id)s { [self.web goForward]; }
+- (void)reloadPage:(id)s { [self.web reload]; }
+- (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)n { [self sync]; }
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { [self sync]; }
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+    if (e.code == NSURLErrorCancelled) return;
+    NSString *html = [NSString stringWithFormat:
+        @"<html><body style='font:15px -apple-system;padding:48px;color:#888'>"
+        @"<h2 style='color:inherit'>Couldn't open this page</h2><p>%@</p></body></html>",
+        [e.localizedDescription stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"]];
+    [w loadHTMLString:html baseURL:nil];
+    [self sync];
+}
+// target=_blank and window.open: a new private tab in the same session
+- (WKWebView *)webView:(WKWebView *)w createWebViewWithConfiguration:(WKWebViewConfiguration *)cfg
+   forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f {
+    return [self.ws addBrowseTabWithConfiguration:cfg].web;
+}
+- (void)webViewDidClose:(WKWebView *)w { [self.ws removeBrowseTab:self]; }
+@end
+
+@interface PVWorkspace ()
 @property(strong) NSWindow *win;
+@property(strong) WKWebsiteDataStore *browseStore; // private tabs: apart from the lanes
+@property(strong) NSMutableArray<PVBrowseTab *> *browse;
 @property(strong) NSTabView *tabs;
+@property(strong) NSStackView *bar;  // our own tab bar: lanes, then private tabs, then +
+@property(strong) NSButton *plus;
 @property(strong) NSTextField *empty;
 @property(strong) NSURL *stateURL;
 @property(strong) WKWebsiteDataStore *store;
@@ -25,6 +165,8 @@
     if (!(self = [super init])) return nil;
     self.stateURL = u;
     self.store = [WKWebsiteDataStore nonPersistentDataStore];
+    self.browseStore = [WKWebsiteDataStore nonPersistentDataStore];
+    self.browse = [NSMutableArray new];
     self.items = [NSMutableDictionary new];
     self.apps = [NSMutableDictionary new];
     self.focusSeq = -1;
@@ -41,12 +183,51 @@
     [self.win setFrameAutosaveName:@"privvy-workspace"];
 
     NSView *root = self.win.contentView;
+    // Our own tab bar, like a browser's: left-aligned tabs, private ones
+    // with a lock and a close button, and + right after the last tab.
+    NSVisualEffectView *strip = [NSVisualEffectView new];
+    strip.material = NSVisualEffectMaterialTitlebar;
+    strip.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    strip.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:strip];
+    self.bar = [NSStackView new];
+    self.bar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    self.bar.spacing = 4;
+    self.bar.alignment = NSLayoutAttributeCenterY;
+    self.bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [strip addSubview:self.bar];
+    self.plus = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New private tab"] target:self action:@selector(newTab:)];
+    self.plus.bezelStyle = NSBezelStyleRecessed;
+    self.plus.showsBorderOnlyWhileMouseInside = YES;
+    self.plus.toolTip = @"New private tab (Cmd-T)";
     self.tabs = [[NSTabView alloc] initWithFrame:root.bounds];
-    self.tabs.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.tabs.tabViewType = NSNoTabsNoBorder;
     self.tabs.delegate = self;
+    self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
     [root addSubview:self.tabs];
+    NSBox *line = [NSBox new];
+    line.boxType = NSBoxSeparator;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [strip.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [strip.heightAnchor constraintEqualToConstant:38],
+        [self.bar.leadingAnchor constraintEqualToAnchor:strip.leadingAnchor constant:10],
+        [self.bar.trailingAnchor constraintLessThanOrEqualToAnchor:strip.trailingAnchor constant:-10],
+        [self.bar.centerYAnchor constraintEqualToAnchor:strip.centerYAnchor],
+        [line.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+        [line.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [self.tabs.topAnchor constraintEqualToAnchor:line.bottomAnchor],
+        [self.tabs.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [self.tabs.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [self.tabs.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+    ]];
+    [self rebuildBar];
 
-    self.empty = [NSTextField labelWithString:@"No lanes yet.\nAsk your agent to start one (lane_start), and it appears here as a tab."];
+    self.empty = [NSTextField labelWithString:@"No lanes yet.\nAsk your agent to start one (lane_start), and it appears here as a tab.\n\nOr press + to browse privately."];
     self.empty.alignment = NSTextAlignmentCenter;
     self.empty.textColor = [NSColor secondaryLabelColor];
     self.empty.font = [NSFont systemFontOfSize:15];
@@ -96,6 +277,7 @@
     }
     if (self.lost) { self.lost = NO; self.win.title = @"privvy workspace · localplace"; }
     NSMutableSet *seen = [NSMutableSet new];
+    BOOL changed = NO;
     for (NSDictionary *tab in st[@"tabs"]) {
         NSString *name = tab[@"name"];
         if (![name isKindOfClass:[NSString class]]) continue;
@@ -119,23 +301,27 @@
             [split setHoldingPriority:NSLayoutPriorityDefaultLow forSubviewAtIndex:0];
             [split setHoldingPriority:NSLayoutPriorityDefaultLow + 10 forSubviewAtIndex:1];
             item.view = split;
-            [self.tabs addTabViewItem:item];
+            // lanes stay together, before the private tabs
+            [self.tabs insertTabViewItem:item atIndex:(NSInteger)(self.tabs.numberOfTabViewItems - self.browse.count)];
+            changed = YES;
             dispatch_async(dispatch_get_main_queue(), ^{ [self placeDivider:split]; });
             self.items[name] = item;
             self.apps[name] = app;
         }
-        if (![item.label isEqualToString:label]) item.label = label;
+        if (![item.label isEqualToString:label]) { item.label = label; changed = YES; }
         NSString *branch = tab[@"branch"];
         item.toolTip = [NSString stringWithFormat:@"%@%@", ([branch isKindOfClass:[NSString class]] && branch.length) ? [branch stringByAppendingString:@" · "] : @"", tab[@"path"]];
     }
     for (NSString *name in [self.items.allKeys copy]) {
         if (![seen containsObject:name]) {
             [self.tabs removeTabViewItem:self.items[name]];
+            changed = YES;
             [self.items removeObjectForKey:name];
             [self.apps removeObjectForKey:name];
         }
     }
-    self.empty.hidden = self.items.count > 0;
+    self.empty.hidden = self.tabs.numberOfTabViewItems > 0;
+    if (changed) [self rebuildBar];
     // Follow the agent's tab_focus only when it asks again (focusSeq moves),
     // so clicking another tab yourself isn't undone a second later.
     NSInteger seq = [st[@"focusSeq"] integerValue];
@@ -176,13 +362,133 @@
 }
 
 - (void)tabView:(NSTabView *)tv didSelectTabViewItem:(NSTabViewItem *)item {
+    [self rebuildBar];
     NSSplitView *split = (NSSplitView *)item.view;
     if (![split isKindOfClass:[NSSplitView class]]) return;
     [split layoutSubtreeIfNeeded];
     [self placeDivider:split];
 }
 
+- (PVBrowseTab *)browseFor:(NSTabViewItem *)it {
+    for (PVBrowseTab *t in self.browse) if (t.item == it) return t;
+    return nil;
+}
+
+// rebuildBar draws the tab bar from the tab view: lanes first (All lanes,
+// then each lane), a divider, private tabs with a close button, then +.
+- (void)rebuildBar {
+    for (NSView *v in [self.bar.arrangedSubviews copy]) { [self.bar removeArrangedSubview:v]; [v removeFromSuperview]; }
+    BOOL divided = NO;
+    NSArray *items = self.tabs.tabViewItems;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        NSTabViewItem *it = items[i];
+        PVBrowseTab *bt = [self browseFor:it];
+        if (bt && !divided && i > 0) {
+            NSBox *sep = [NSBox new];
+            sep.boxType = NSBoxSeparator;
+            sep.translatesAutoresizingMaskIntoConstraints = NO;
+            [sep.heightAnchor constraintEqualToConstant:18].active = YES;
+            [sep.widthAnchor constraintEqualToConstant:1].active = YES;
+            [self.bar addArrangedSubview:sep];
+            [self.bar setCustomSpacing:8 afterView:self.bar.arrangedSubviews[self.bar.arrangedSubviews.count - 2]];
+            [self.bar setCustomSpacing:8 afterView:sep];
+        }
+        if (bt) divided = YES;
+        NSString *sym = bt ? @"lock.fill" : ([it.identifier isEqual:@"All lanes"] ? @"square.grid.2x2" : @"arrow.triangle.branch");
+        NSButton *b = [NSButton buttonWithTitle:it.label image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
+                                         target:self action:@selector(pickTab:)];
+        b.imagePosition = NSImageLeading;
+        b.imageHugsTitle = YES;
+        b.bezelStyle = NSBezelStyleRecessed;
+        [b setButtonType:NSButtonTypePushOnPushOff];
+        b.state = it == self.tabs.selectedTabViewItem ? NSControlStateValueOn : NSControlStateValueOff;
+        b.showsBorderOnlyWhileMouseInside = b.state != NSControlStateValueOn;
+        b.tag = (NSInteger)i;
+        b.toolTip = it.toolTip;
+        b.font = [NSFont systemFontOfSize:12.5 weight:(b.state ? NSFontWeightSemibold : NSFontWeightRegular)];
+        ((NSButtonCell *)b.cell).lineBreakMode = NSLineBreakByTruncatingTail;
+        [b.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
+        if (bt) b.contentTintColor = [NSColor systemGreenColor];
+        [self.bar addArrangedSubview:b];
+        if (bt) {
+            NSButton *x = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close private tab"]
+                                             target:self action:@selector(closeTabAt:)];
+            x.bezelStyle = NSBezelStyleRecessed;
+            x.showsBorderOnlyWhileMouseInside = YES;
+            x.imageScaling = NSImageScaleProportionallyDown;
+            x.toolTip = @"Close private tab (Cmd-W)";
+            x.tag = (NSInteger)i;
+            [self.bar setCustomSpacing:0 afterView:b];
+            [self.bar addArrangedSubview:x];
+            [self.bar setCustomSpacing:8 afterView:x];
+        }
+    }
+    [self.bar addArrangedSubview:self.plus];
+}
+
+- (void)pickTab:(NSButton *)b {
+    if (b.tag < self.tabs.numberOfTabViewItems) [self.tabs selectTabViewItemAtIndex:b.tag];
+    [self rebuildBar];
+}
+
+- (void)closeTabAt:(NSButton *)b {
+    if (b.tag >= self.tabs.numberOfTabViewItems) return;
+    PVBrowseTab *t = [self browseFor:[self.tabs tabViewItemAtIndex:b.tag]];
+    if (t) [self removeBrowseTab:t];
+}
+
+- (PVBrowseTab *)selectedBrowse {
+    for (PVBrowseTab *t in self.browse) if (t.item == self.tabs.selectedTabViewItem) return t;
+    return nil;
+}
+
+- (WKWebViewConfiguration *)browseConfiguration {
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.websiteDataStore = self.browseStore;
+    if (gWSRules) [cfg.userContentController addContentRuleList:gWSRules];
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    if (@available(macOS 12.3, *)) cfg.preferences.elementFullscreenEnabled = YES;
+    return cfg;
+}
+
+- (PVBrowseTab *)addBrowseTabWithConfiguration:(WKWebViewConfiguration *)cfg {
+    PVBrowseTab *t = [[PVBrowseTab alloc] initWithConfiguration:(cfg ?: [self browseConfiguration]) workspace:self];
+    [self.browse addObject:t];
+    [self.tabs addTabViewItem:t.item];
+    [self.tabs selectTabViewItem:t.item];
+    self.empty.hidden = YES;
+    [self rebuildBar];
+    return t;
+}
+
+- (void)removeBrowseTab:(PVBrowseTab *)t {
+    [t.web stopLoading];
+    [self.tabs removeTabViewItem:t.item];
+    [self.browse removeObject:t];
+    self.empty.hidden = self.tabs.numberOfTabViewItems > 0;
+    [self rebuildBar];
+}
+
+- (void)newTab:(id)sender { [[self addBrowseTabWithConfiguration:nil] focusAddress]; }
+
+- (void)openLocation:(id)sender {
+    PVBrowseTab *t = [self selectedBrowse];
+    if (t) [t focusAddress]; else [self newTab:nil];
+}
+
+// Cmd-W closes a private tab. Lane tabs belong to the agent's lanes: they
+// close when the lane stops.
+- (void)closeTab:(id)sender {
+    PVBrowseTab *t = [self selectedBrowse];
+    if (t) [self removeBrowseTab:t]; else NSBeep();
+}
+
+- (void)goBack:(id)sender { WKWebView *w = [self selectedBrowse].web ?: self.apps[self.tabs.selectedTabViewItem.identifier]; [w goBack]; }
+- (void)goForward:(id)sender { WKWebView *w = [self selectedBrowse].web ?: self.apps[self.tabs.selectedTabViewItem.identifier]; [w goForward]; }
+
 - (void)reloadApp:(id)sender {
+    PVBrowseTab *t = [self selectedBrowse];
+    if (t) { [t.web reload]; return; }
     NSString *name = self.tabs.selectedTabViewItem.identifier;
     [self.apps[name] reload];
 }
@@ -198,6 +504,14 @@ static void BuildWorkspaceMenus(void) {
     appItem.submenu = app;
     [bar addItem:appItem];
 
+    NSMenuItem *fileItem = [NSMenuItem new];
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    [file addItemWithTitle:@"New Private Tab" action:@selector(newTab:) keyEquivalent:@"t"].target = gWorkspace;
+    [file addItemWithTitle:@"Open Location…" action:@selector(openLocation:) keyEquivalent:@"l"].target = gWorkspace;
+    [file addItemWithTitle:@"Close Private Tab" action:@selector(closeTab:) keyEquivalent:@"w"].target = gWorkspace;
+    fileItem.submenu = file;
+    [bar addItem:fileItem];
+
     NSMenuItem *editItem = [NSMenuItem new];
     NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
     [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
@@ -210,8 +524,10 @@ static void BuildWorkspaceMenus(void) {
 
     NSMenuItem *viewItem = [NSMenuItem new];
     NSMenu *view = [[NSMenu alloc] initWithTitle:@"View"];
-    NSMenuItem *reload = [view addItemWithTitle:@"Reload App" action:@selector(reloadApp:) keyEquivalent:@"r"];
+    NSMenuItem *reload = [view addItemWithTitle:@"Reload Page" action:@selector(reloadApp:) keyEquivalent:@"r"];
     reload.target = gWorkspace;
+    [view addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["].target = gWorkspace;
+    [view addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"].target = gWorkspace;
     viewItem.submenu = view;
     [bar addItem:viewItem];
 
@@ -224,7 +540,7 @@ static void BuildWorkspaceMenus(void) {
     NSApp.windowsMenu = win;
 }
 
-int privvyWorkspace(const char *stateURL, const void *icon, int iconLen) {
+int privvyWorkspace(const char *stateURL, const char *rulesJSON, const void *icon, int iconLen) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -234,6 +550,15 @@ int privvyWorkspace(const char *stateURL, const void *icon, int iconLen) {
         }
         NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:stateURL]];
         if (!u) return 1;
+        // Tracker rules for private tabs, compiled into a throwaway folder.
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"privvy-ws-%d", getpid()]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+        [[WKContentRuleListStore storeWithURL:[NSURL fileURLWithPath:tmp]]
+            compileContentRuleListForIdentifier:@"privvy-trackers" encodedContentRuleList:[NSString stringWithUTF8String:rulesJSON]
+                              completionHandler:^(WKContentRuleList *list, NSError *err) {
+            if (err) fprintf(stderr, "privvy: tracker list not loaded: %s\n", err.localizedDescription.UTF8String);
+            gWSRules = list;
+        }];
         gWorkspace = [[PVWorkspace alloc] initWithStateURL:u];
         BuildWorkspaceMenus();
         [NSApp activateIgnoringOtherApps:YES];
