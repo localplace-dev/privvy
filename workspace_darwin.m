@@ -6,7 +6,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-@interface PVWorkspace : NSObject <NSWindowDelegate, NSTabViewDelegate>
+@interface PVWorkspace : NSObject <NSWindowDelegate, NSTabViewDelegate, NSSplitViewDelegate>
 @property(strong) NSWindow *win;
 @property(strong) NSTabView *tabs;
 @property(strong) NSTextField *empty;
@@ -15,7 +15,7 @@
 @property(strong) NSMutableDictionary<NSString *, NSTabViewItem *> *items;
 @property(strong) NSMutableDictionary<NSString *, WKWebView *> *apps;
 @property NSInteger focusSeq;
-@property NSMutableSet *placed; // splits whose divider we've set once
+@property NSMutableDictionary<NSValue *, NSNumber *> *panelWidth; // per split: what the user wants (380 until they drag)
 @property BOOL lost;
 @end
 
@@ -28,7 +28,7 @@
     self.items = [NSMutableDictionary new];
     self.apps = [NSMutableDictionary new];
     self.focusSeq = -1;
-    self.placed = [NSMutableSet new];
+    self.panelWidth = [NSMutableDictionary new];
 
     NSRect frame = NSMakeRect(0, 0, 1440, 900);
     self.win = [[NSWindow alloc] initWithContentRect:frame
@@ -107,6 +107,7 @@
             NSSplitView *split = [[NSSplitView alloc] initWithFrame:self.tabs.contentRect];
             split.vertical = YES;
             split.dividerStyle = NSSplitViewDividerStyleThin;
+            split.delegate = self;
             WKWebView *app = [self webWithURL:tab[@"url"]];
             WKWebView *panel = [self webWithURL:tab[@"panel"]];
             [split addArrangedSubview:app];
@@ -114,11 +115,6 @@
             // Never let the panel collapse to nothing (tabs not on screen when
             // they're made get no width until shown).
             [panel.widthAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
-            // Prefer 380px: weaker than a drag of the divider, stronger than
-            // the app side's wish to keep its width.
-            NSLayoutConstraint *pref = [panel.widthAnchor constraintEqualToConstant:380];
-            pref.priority = NSLayoutPriorityDefaultLow + 5;
-            pref.active = YES;
             [app.widthAnchor constraintGreaterThanOrEqualToConstant:320].active = YES;
             [split setHoldingPriority:NSLayoutPriorityDefaultLow forSubviewAtIndex:0];
             [split setHoldingPriority:NSLayoutPriorityDefaultLow + 10 forSubviewAtIndex:1];
@@ -148,16 +144,35 @@
         NSTabViewItem *f = self.items[st[@"focus"]];
         if (f) [self.tabs selectTabViewItem:f];
     }
+    NSSplitView *vis = (NSSplitView *)self.tabs.selectedTabViewItem.view;
+    if ([vis isKindOfClass:[NSSplitView class]]) [self placeDivider:vis];
 }
 
-// placeDivider gives the panel its ~380px once the split has a real width.
+// placeDivider keeps the panel at the width the user wants: 380px until they
+// drag the divider, then whatever they dragged it to. Layout passes (tabs
+// made off screen, window resizes) don't get a say.
 - (void)placeDivider:(NSSplitView *)split {
     CGFloat w = split.bounds.size.width;
     if (w < 700 || split.arrangedSubviews.count < 2) return;
-    NSValue *key = [NSValue valueWithNonretainedObject:split];
-    if ([self.placed containsObject:key]) return; // set once; after that it's the user's to drag
-    [split setPosition:w - 380 ofDividerAtIndex:0];
-    [self.placed addObject:key];
+    NSNumber *want = self.panelWidth[[NSValue valueWithNonretainedObject:split]];
+    CGFloat target = want ? want.doubleValue : 380;
+    target = MIN(MAX(target, 260), w - 320);
+    CGFloat pw = split.arrangedSubviews[1].frame.size.width;
+    if (fabs(pw - target) > 2) {
+        [split setPosition:w - target - split.dividerThickness ofDividerAtIndex:0];
+        if (getenv("PRIVVY_DEBUG")) NSLog(@"placeDivider w=%.0f pw=%.0f target=%.0f -> pw=%.0f", w, pw, target, split.arrangedSubviews[1].frame.size.width);
+    }
+}
+
+// A drag of the divider (and only a drag) changes the width we keep.
+- (void)splitViewDidResizeSubviews:(NSNotification *)note {
+    if (note.userInfo[@"NSSplitViewDividerIndex"] == nil) return;
+    // Layout passes report a divider too: only a real mouse drag counts.
+    NSEventType t = NSApp.currentEvent.type;
+    if (t != NSEventTypeLeftMouseDragged && t != NSEventTypeLeftMouseUp) return;
+    NSSplitView *split = note.object;
+    if (split.arrangedSubviews.count < 2) return;
+    self.panelWidth[[NSValue valueWithNonretainedObject:split]] = @(split.arrangedSubviews[1].frame.size.width);
 }
 
 - (void)tabView:(NSTabView *)tv didSelectTabViewItem:(NSTabViewItem *)item {
