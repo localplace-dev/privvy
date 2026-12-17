@@ -15,6 +15,7 @@ type snapshotOptions struct {
 	fullPage      bool
 	wait, timeout int // milliseconds
 	mobile        bool
+	steps         string // --steps FILE: JSON list of actions to run before the shot
 }
 
 // takeSnapshotFlags pulls --snapshot and its options out of args. ok is
@@ -49,6 +50,13 @@ func takeSnapshotFlags(args []string) (o snapshotOptions, rest []string, ok bool
 			o.mobile = true
 		case "--wait":
 			o.wait, _ = strconv.Atoi(val())
+		case "--steps":
+			b, rerr := os.ReadFile(val())
+			if rerr != nil {
+				err = fmt.Errorf("--steps: %v", rerr)
+			}
+			o.steps = string(b)
+			o.timeout = 60000 // steps take longer than a load
 		default:
 			rest = append(rest, a)
 		}

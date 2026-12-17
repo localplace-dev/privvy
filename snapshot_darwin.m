@@ -25,7 +25,7 @@ static NSString *const kRecorder = @"(function(){var L=window.__privvyLook={erro
 // Runs after load: gathers the recorder's findings plus layout checks.
 static NSString *const kCollect = @"(function(){var L=window.__privvyLook||{errors:[],failed:[]},W=innerWidth,issues=[];"
 "function desc(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else if(typeof el.className==='string'&&el.className.trim())s+='.'+el.className.trim().split(/\\s+/).slice(0,2).join('.');"
-"var t=(el.innerText||el.value||el.getAttribute('aria-label')||el.getAttribute('alt')||'').trim().replace(/\\s+/g,' ').slice(0,40);return s+(t?' \"'+t+'\"':'')}"
+"var bv=el.tagName==='INPUT'&&/^(submit|button|reset)$/i.test(el.type)?el.value:'';var t=(el.innerText||bv||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('alt')||el.name||'').trim().replace(/\\s+/g,' ').slice(0,40);return s+(t?' \"'+t+'\"':'')}"
 "var sw=document.documentElement.scrollWidth;if(sw>W+1)issues.push('Page is wider than the window: '+sw+'px of content in '+W+'px (sideways scrolling)');"
 "var wide=[];document.querySelectorAll('body *').forEach(function(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0&&r.right>W+1){var cs=getComputedStyle(el);if(cs.position!=='fixed'&&cs.visibility!=='hidden')wide.push(el)}});"
 "var n=0;wide.forEach(function(el){if(n<5&&!wide.some(function(o){return o!==el&&o.contains(el)})){issues.push('Sticks out past the right edge: '+desc(el)+' (to '+Math.round(el.getBoundingClientRect().right)+'px)');n++}});"
@@ -39,12 +39,37 @@ static NSString *const kCollect = @"(function(){var L=window.__privvyLook||{erro
 
 static NSString *const kSettle = @"(function(){try{document.getAnimations().forEach(function(a){try{if(a.effect&&a.effect.getTiming().iterations!==Infinity)a.finish()}catch(e){}})}catch(e){}return 1})()";
 
+// One step of --steps, run in the page. Elements are found the way a person
+// would describe them: a CSS selector, or visible text / label / placeholder.
+static NSString *const kStep = @"(function(s){function vis(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'}"
+"function txt(e){var bv=e.tagName==='INPUT'&&/^(submit|button|reset)$/i.test(e.type)?e.value:'';return ((e.innerText||bv||e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.title||e.name||'')+'').trim().toLowerCase()}"
+"function find(q,field){var el=null;try{el=document.querySelector(q)}catch(x){}if(el)return el;q=String(q).trim().toLowerCase();if(!q)return null;"
+"if(field){var ls=document.querySelectorAll('label');for(var i=0;i<ls.length;i++){var lt=ls[i].innerText.trim().toLowerCase();if(lt===q||lt.indexOf(q)>=0){var f=ls[i].control||ls[i].querySelector('input,textarea,select');if(f)return f}}"
+"var fs=[].slice.call(document.querySelectorAll('input,textarea,select,[contenteditable=true]')).filter(vis);"
+"return fs.filter(function(f){return (f.placeholder||'').toLowerCase().indexOf(q)>=0||(f.name||'').toLowerCase()===q||(f.id||'').toLowerCase()===q||(f.getAttribute('aria-label')||'').toLowerCase().indexOf(q)>=0})[0]||null}"
+"var cs=[].slice.call(document.querySelectorAll('button,a,[role=button],[role=tab],[role=menuitem],input[type=submit],input[type=button],summary,label,[onclick]')).filter(vis);"
+"return cs.filter(function(c){return txt(c)===q})[0]||cs.filter(function(c){return txt(c).indexOf(q)>=0})[0]||null}"
+"function R(o){return JSON.stringify(o)}"
+"try{if(s.click!=null){var e=find(s.click,false);if(!e)return R({ok:false,error:'nothing to click matching \"'+s.click+'\"'});e.scrollIntoView({block:'center'});e.click();return R({ok:true,did:'clicked '+(txt(e).slice(0,50)||e.tagName.toLowerCase())})}"
+"if(s.type!=null){var f=s.into?find(s.into,true):document.activeElement;if(!f||f===document.body)return R({ok:false,error:'no field matching \"'+(s.into||'')+'\"'});f.focus();"
+"if(f.isContentEditable){f.textContent=s.type}else{var pr=f.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:f.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(pr,'value');if(d&&d.set)d.set.call(f,s.type);else f.value=s.type}"
+"f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}));return R({ok:true,did:'typed into '+(f.name||f.placeholder||f.id||f.tagName.toLowerCase())})}"
+"if(s.press!=null){var t=document.activeElement||document.body,k=String(s.press),o={key:k,code:k,bubbles:true,cancelable:true};var go=t.dispatchEvent(new KeyboardEvent('keydown',o));t.dispatchEvent(new KeyboardEvent('keyup',o));"
+"if(k==='Enter'&&go&&t.form){if(t.form.requestSubmit)t.form.requestSubmit();else t.form.submit()}return R({ok:true,did:'pressed '+k})}"
+"if(s.scroll!=null){if(s.scroll==='bottom')scrollTo(0,document.documentElement.scrollHeight);else if(s.scroll==='top')scrollTo(0,0);else{var e2=find(s.scroll,false);if(!e2)return R({ok:false,error:'nothing matching \"'+s.scroll+'\"'});e2.scrollIntoView({block:'center'})}return R({ok:true,did:'scrolled'})}"
+"if(s.wait!=null)return R({ok:true,did:'waited'});return R({ok:false,error:'unknown step: use click, type (with into), press, scroll or wait'})}catch(x){return R({ok:false,error:String(x)})}})";
+
+static NSString *const kText = @"(function(){var t=(document.body&&document.body.innerText)||'';return t.replace(/\\n{3,}/g,'\\n\\n').slice(0,4000)})()";
+
 @interface PVSnap : NSObject <WKNavigationDelegate>
 @property(strong) NSWindow *win;
 @property(strong) WKWebView *web;
 @property(copy) NSString *pngPath, *jsonPath, *loadError;
 @property int width, height, waitMs, status, gen;
 @property BOOL fullPage, done;
+@property(strong) NSArray *steps;        // --steps, in order
+@property(strong) NSMutableArray *stepLog;
+@property int stepAt;
 @end
 
 @implementation PVSnap
@@ -67,8 +92,33 @@ static NSString *const kSettle = @"(function(){try{document.getAnimations().forE
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { self.loadError = e.localizedDescription; [self collect]; }
 - (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { self.loadError = e.localizedDescription; [self collect]; }
 
+// runStep runs the next step, then waits: for a page load if the step started
+// one (didFinishNavigation brings us back through collect), else a moment for
+// the page to react.
+- (void)runStep {
+    if (self.stepAt >= (int)self.steps.count) { [self collect]; return; }
+    NSDictionary *st = self.steps[self.stepAt];
+    self.stepAt++;
+    NSString *js = [NSString stringWithFormat:@"%@(%@)", kStep,
+        [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:st options:0 error:nil] encoding:NSUTF8StringEncoding]];
+    int g = self.gen;
+    [self.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+        NSMutableDictionary *res = [@{@"step": st} mutableCopy];
+        NSDictionary *d = [r isKindOfClass:[NSString class]] ? [NSJSONSerialization JSONObjectWithData:[r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+        if (d) [res addEntriesFromDictionary:d];
+        else res[@"ok"] = @NO, res[@"error"] = e ? e.localizedDescription : @"the page didn't answer";
+        [self.stepLog addObject:res];
+        int wait = 700;
+        if (st[@"wait"]) wait = MAX(0, MIN([st[@"wait"] intValue], 10000));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)wait * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (g == self.gen) [self runStep]; // no page load started: next step
+        });
+    }];
+}
+
 - (void)collect {
     if (self.done) return;
+    if (self.stepAt < (int)self.steps.count) { [self runStep]; return; }
     self.done = YES;
     // Jump entrance animations to their end, so the shot shows the page as a
     // visitor sees it a moment after it loads.
@@ -78,6 +128,13 @@ static NSString *const kSettle = @"(function(){try{document.getAnimations().forE
 }
 
 - (void)report {
+    if (!self.steps.count) { [self reportWithText:nil]; return; }
+    [self.web evaluateJavaScript:kText completionHandler:^(id t, NSError *e) {
+        [self reportWithText:[t isKindOfClass:[NSString class]] ? t : @""];
+    }];
+}
+
+- (void)reportWithText:(NSString *)text {
     [self.web evaluateJavaScript:kCollect completionHandler:^(id result, NSError *err) {
         NSMutableDictionary *rep = [NSMutableDictionary new];
         if ([result isKindOfClass:[NSString class]]) {
@@ -85,6 +142,7 @@ static NSString *const kSettle = @"(function(){try{document.getAnimations().forE
             if (d) [rep addEntriesFromDictionary:d];
         }
         rep[@"status"] = @(self.status);
+        if (self.steps.count) rep[@"steps"] = self.stepLog;
         if (self.loadError) rep[@"loadError"] = self.loadError;
         int h = self.height;
         if (self.fullPage) {
@@ -92,6 +150,7 @@ static NSString *const kSettle = @"(function(){try{document.getAnimations().forE
             if (ph > h) h = MIN(ph, 6000);
         }
         rep[@"shotHeight"] = @(h);
+        if (text) rep[@"text"] = text;
         NSData *json = [NSJSONSerialization dataWithJSONObject:rep options:NSJSONWritingPrettyPrinted error:nil];
         [json writeToFile:self.jsonPath atomically:YES];
         if (h != self.height) {
@@ -133,7 +192,7 @@ static NSString *const kSettle = @"(function(){try{document.getAnimations().forE
 @end
 
 int privvySnapshot(const char *url, const char *rulesJSON, int width, int height, int fullPage, int waitMs, int timeoutMs,
-                   const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA) {
+                   const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA, const char *stepsJSON) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]; // no Dock icon, no focus
@@ -151,6 +210,15 @@ int privvySnapshot(const char *url, const char *rulesJSON, int width, int height
         s.width = width; s.height = height; s.fullPage = fullPage != 0; s.waitMs = waitMs;
         s.pngPath = [NSString stringWithUTF8String:pngPath];
         s.jsonPath = [NSString stringWithUTF8String:jsonPath];
+        s.stepLog = [NSMutableArray new];
+        if (stepsJSON && stepsJSON[0]) {
+            id st = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:stepsJSON length:strlen(stepsJSON)] options:0 error:nil];
+            if ([st isKindOfClass:[NSArray class]]) {
+                NSMutableArray *ok = [NSMutableArray new];
+                for (id x in st) if ([x isKindOfClass:[NSDictionary class]] && ok.count < 30) [ok addObject:x];
+                s.steps = ok;
+            }
+        }
 
         WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
         cfg.websiteDataStore = store;

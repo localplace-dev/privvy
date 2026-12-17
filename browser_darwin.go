@@ -9,7 +9,7 @@ package main
 int privvyRun(const char *startURL, const char *rulesJSON, const char *version, const void *icon, int iconLen, const char *proxyHost, const char *proxyPort);
 int privvyWorkspace(const char *stateURL, const void *icon, int iconLen);
 int privvySnapshot(const char *url, const char *rulesJSON, int width, int height, int fullPage, int waitMs, int timeoutMs,
-                   const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA);
+                   const char *pngPath, const char *jsonPath, const char *proxyHost, const char *proxyPort, int mobileUA, const char *stepsJSON);
 */
 import "C"
 
@@ -59,8 +59,8 @@ func snapshot(o snapshotOptions, start, rules string) error {
 	if u, err := url.Parse(proxyURL); err == nil && proxyURL != "" {
 		host, port = u.Hostname(), u.Port()
 	}
-	cs, cr, cp, cj, ch, cpo := C.CString(start), C.CString(rules), C.CString(o.png), C.CString(o.report), C.CString(host), C.CString(port)
-	for _, p := range []*C.char{cs, cr, cp, cj, ch, cpo} {
+	cs, cr, cp, cj, ch, cpo, cst := C.CString(start), C.CString(rules), C.CString(o.png), C.CString(o.report), C.CString(host), C.CString(port), C.CString(o.steps)
+	for _, p := range []*C.char{cs, cr, cp, cj, ch, cpo, cst} {
 		defer C.free(unsafe.Pointer(p))
 	}
 	b := func(v bool) C.int {
@@ -69,7 +69,7 @@ func snapshot(o snapshotOptions, start, rules string) error {
 		}
 		return 0
 	}
-	switch C.privvySnapshot(cs, cr, C.int(o.width), C.int(o.height), b(o.fullPage), C.int(o.wait), C.int(o.timeout), cp, cj, ch, cpo, b(o.mobile)) {
+	switch C.privvySnapshot(cs, cr, C.int(o.width), C.int(o.height), b(o.fullPage), C.int(o.wait), C.int(o.timeout), cp, cj, ch, cpo, b(o.mobile), cst) {
 	case 0:
 		return nil
 	case 2:
