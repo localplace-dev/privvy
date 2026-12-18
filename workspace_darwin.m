@@ -7,6 +7,7 @@
 #import <WebKit/WebKit.h>
 
 // The space glass look shared with localplace: a dark, night-sky window.
+NSButton *PVAccountButton(void); // account_darwin.m
 static void pvSpaceWindow(NSWindow *w) {
     w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     w.titlebarAppearsTransparent = YES;
@@ -206,6 +207,8 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
     self.bar.alignment = NSLayoutAttributeCenterY;
     self.bar.translatesAutoresizingMaskIntoConstraints = NO;
     [strip addSubview:self.bar];
+    NSButton *acct = PVAccountButton(); // one account for localplace and privvy
+    [strip addSubview:acct];
     self.plus = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New private tab"] target:self action:@selector(newTab:)];
     self.plus.bezelStyle = NSBezelStyleRecessed;
     self.plus.showsBorderOnlyWhileMouseInside = YES;
@@ -225,7 +228,9 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
         [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [strip.heightAnchor constraintEqualToConstant:42],
         [self.bar.leadingAnchor constraintEqualToAnchor:strip.leadingAnchor constant:10],
-        [self.bar.trailingAnchor constraintLessThanOrEqualToAnchor:strip.trailingAnchor constant:-10],
+        [self.bar.trailingAnchor constraintLessThanOrEqualToAnchor:acct.leadingAnchor constant:-10],
+        [acct.trailingAnchor constraintEqualToAnchor:strip.trailingAnchor constant:-12],
+        [acct.centerYAnchor constraintEqualToAnchor:strip.centerYAnchor],
         [self.bar.centerYAnchor constraintEqualToAnchor:strip.centerYAnchor],
         [line.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
         [line.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],

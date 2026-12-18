@@ -18,6 +18,7 @@ static void pvSpaceWindow(NSWindow *w) {
 #include "_cgo_export.h"
 
 static WKWebsiteDataStore *gStore;   // shared, in memory only
+NSButton *PVAccountButton(void); // account_darwin.m
 static BOOL gViaHome;                // browsing through localplace Circuit (--proxy)
 static WKContentRuleList *gRules;    // tracker blocking
 static NSString *gVersion;
@@ -37,6 +38,7 @@ static NSString *Normalize(NSString *typed) {
 @property(strong) WKWebView *web;
 @property(strong) NSTextField *address;
 @property(strong) NSButton *back, *forward, *reload;
+@property BOOL edited; // the person has typed in the address bar since the last page
 - (instancetype)initWithRequest:(NSURLRequest *)req configuration:(WKWebViewConfiguration *)cfg;
 - (void)load:(NSString *)url;
 @end
@@ -115,7 +117,10 @@ static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL acti
         : @"Nothing is saved. Cookies, cache and history are wiped when privvy quits. Trackers are blocked.";
     badge.translatesAutoresizingMaskIntoConstraints = NO;
 
-    for (NSView *v in @[ _back, _forward, _reload, _address, badge ]) [bar addSubview:v];
+    // One account for localplace and privvy (account_darwin.m).
+    NSButton *acct = PVAccountButton();
+
+    for (NSView *v in @[ _back, _forward, _reload, _address, badge, acct ]) [bar addSubview:v];
 
     // Page
     _web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
@@ -138,7 +143,9 @@ static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL acti
         [_reload.leadingAnchor constraintEqualToAnchor:_forward.trailingAnchor constant:2],
         [_address.leadingAnchor constraintEqualToAnchor:_reload.trailingAnchor constant:8],
         [badge.leadingAnchor constraintEqualToAnchor:_address.trailingAnchor constant:10],
-        [badge.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-14],
+        [acct.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:10],
+        [acct.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-12],
+        [acct.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
         [_back.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
         [_forward.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
         [_reload.centerYAnchor constraintEqualToAnchor:bar.centerYAnchor],
@@ -174,15 +181,17 @@ static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL acti
 
 - (void)syncAddress {
     NSString *u = _web.URL.absoluteString ?: @"";
-    // don't overwrite what the user is typing
-    if (_window.firstResponder != _address.currentEditor) _address.stringValue = u;
+    // don't overwrite what the person is typing (a new window starts focused
+    // there, so "focused" alone isn't typing)
+    if (!self.edited || _window.firstResponder != _address.currentEditor) _address.stringValue = u;
     NSString *t = _web.title.length ? _web.title : (_web.URL.host ?: @"privvy");
     _window.title = t;
     [self updateButtons];
 }
 
 // actions
-- (void)addressEntered:(id)sender { [self load:_address.stringValue]; }
+- (void)addressEntered:(id)sender { self.edited = NO; [self load:_address.stringValue]; }
+- (void)controlTextDidChange:(NSNotification *)n { if (n.object == _address) self.edited = YES; }
 - (void)goBack:(id)s { [_web goBack]; }
 - (void)goForward:(id)s { [_web goForward]; }
 - (void)reloadPage:(id)s { [_web reload]; }
@@ -192,7 +201,7 @@ static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL acti
 }
 
 // navigation
-- (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)n { [self syncAddress]; }
+- (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)n { self.edited = NO; [self syncAddress]; }
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { [self syncAddress]; }
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
     if (e.code == NSURLErrorCancelled) return;
