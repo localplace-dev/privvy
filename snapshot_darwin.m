@@ -10,7 +10,7 @@
 #include <objc/message.h>
 
 // Runs before any page script: records errors and failed loads.
-static NSString *const kRecorder = @"(function(){var L=window.__privvyLook={errors:[],failed:[]};"
+NSString *const kRecorder = @"(function(){var L=window.__privvyLook={errors:[],failed:[]};"
 "function push(a,s){if(a.length<50)a.push(String(s).slice(0,400))}"
 "var oe=console.error;console.error=function(){try{push(L.errors,Array.prototype.map.call(arguments,String).join(' '))}catch(e){}return oe.apply(console,arguments)};"
 "addEventListener('error',function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){push(L.failed,(t.tagName||'').toLowerCase()+' '+(t.currentSrc||t.src||t.href))}else{push(L.errors,(e.message||'error')+(e.filename?' ('+e.filename+':'+e.lineno+')':''))}},true);"
@@ -23,7 +23,7 @@ static NSString *const kRecorder = @"(function(){var L=window.__privvyLook={erro
 "})();";
 
 // Runs after load: gathers the recorder's findings plus layout checks.
-static NSString *const kCollect = @"(function(){var L=window.__privvyLook||{errors:[],failed:[]},W=innerWidth,issues=[];"
+NSString *const kCollect = @"(function(){var L=window.__privvyLook||{errors:[],failed:[]},W=innerWidth,issues=[];"
 "function desc(el){var s=el.tagName.toLowerCase();if(el.id)s+='#'+el.id;else if(typeof el.className==='string'&&el.className.trim())s+='.'+el.className.trim().split(/\\s+/).slice(0,2).join('.');"
 "var bv=el.tagName==='INPUT'&&/^(submit|button|reset)$/i.test(el.type)?el.value:'';var t=(el.innerText||bv||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('alt')||el.name||'').trim().replace(/\\s+/g,' ').slice(0,40);return s+(t?' \"'+t+'\"':'')}"
 "var sw=document.documentElement.scrollWidth;if(sw>W+1)issues.push('Page is wider than the window: '+sw+'px of content in '+W+'px (sideways scrolling)');"
@@ -37,11 +37,11 @@ static NSString *const kCollect = @"(function(){var L=window.__privvyLook||{erro
 "var tiny=[];document.querySelectorAll('p,li,a,span,button,label').forEach(function(el){if(el.childElementCount===0&&el.innerText&&el.innerText.trim()){var f=parseFloat(getComputedStyle(el).fontSize);if(f&&f<11)tiny.push(desc(el)+' '+f+'px')}});if(W<700&&tiny.length)issues.push(tiny.length+' text element(s) under 11px: '+tiny.slice(0,4).join(', '));"
 "return JSON.stringify({title:document.title,url:location.href,width:W,height:innerHeight,pageHeight:document.documentElement.scrollHeight,errors:L.errors,failed:L.failed,issues:issues})})()";
 
-static NSString *const kSettle = @"(function(){try{document.getAnimations().forEach(function(a){try{if(a.effect&&a.effect.getTiming().iterations!==Infinity)a.finish()}catch(e){}})}catch(e){}return 1})()";
+NSString *const kSettle = @"(function(){try{document.getAnimations().forEach(function(a){try{if(a.effect&&a.effect.getTiming().iterations!==Infinity)a.finish()}catch(e){}})}catch(e){}return 1})()";
 
 // One step of --steps, run in the page. Elements are found the way a person
 // would describe them: a CSS selector, or visible text / label / placeholder.
-static NSString *const kStep = @"(function(s){function vis(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'}"
+NSString *const kStep = @"(function(s){function vis(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'}"
 "function txt(e){var bv=e.tagName==='INPUT'&&/^(submit|button|reset)$/i.test(e.type)?e.value:'';return ((e.innerText||bv||e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.title||e.name||'')+'').trim().toLowerCase()}"
 "function find(q,field){var el=null;try{el=document.querySelector(q)}catch(x){}if(el)return el;q=String(q).trim().toLowerCase();if(!q)return null;"
 "if(field){var ls=document.querySelectorAll('label');for(var i=0;i<ls.length;i++){var lt=ls[i].innerText.trim().toLowerCase();if(lt===q||lt.indexOf(q)>=0){var f=ls[i].control||ls[i].querySelector('input,textarea,select');if(f)return f}}"
@@ -59,7 +59,7 @@ static NSString *const kStep = @"(function(s){function vis(e){var r=e.getBoundin
 "if(s.scroll!=null){if(s.scroll==='bottom')scrollTo(0,document.documentElement.scrollHeight);else if(s.scroll==='top')scrollTo(0,0);else{var e2=find(s.scroll,false);if(!e2)return R({ok:false,error:'nothing matching \"'+s.scroll+'\"'});e2.scrollIntoView({block:'center'})}return R({ok:true,did:'scrolled'})}"
 "if(s.wait!=null)return R({ok:true,did:'waited'});return R({ok:false,error:'unknown step: use click, type (with into), press, scroll or wait'})}catch(x){return R({ok:false,error:String(x)})}})";
 
-static NSString *const kText = @"(function(){var t=(document.body&&document.body.innerText)||'';return t.replace(/\\n{3,}/g,'\\n\\n').slice(0,4000)})()";
+NSString *const kText = @"(function(){var t=(document.body&&document.body.innerText)||'';return t.replace(/\\n{3,}/g,'\\n\\n').slice(0,4000)})()";
 
 @interface PVSnap : NSObject <WKNavigationDelegate>
 @property(strong) NSWindow *win;

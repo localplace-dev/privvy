@@ -23,6 +23,10 @@ static BOOL gViaHome;                // browsing through localplace Circuit (--p
 static WKContentRuleList *gRules;    // tracker blocking
 static NSString *gVersion;
 static NSMutableArray *gWindows;
+static BOOL gControl;                // an agent drives this privvy (--control)
+static NSInteger gNextTabID;
+extern NSString *const kRecorder, *const kCollect, *const kStep, *const kText, *const kSettle; // snapshot_darwin.m
+void privvySetControl(int on) { gControl = on != 0; }
 
 static NSString *Normalize(NSString *typed) {
     char *out = privvyNormalize((char *)typed.UTF8String);
@@ -40,6 +44,9 @@ static NSString *Normalize(NSString *typed) {
 @property(strong) NSButton *label;   // click to select
 @property(copy) NSString *panel;     // localplace's sidebar for this tab, if it's a lane
 @property NSInteger panelPort;       // the port panel was looked up for
+@property NSInteger tid;             // the tab's id for an agent (privvy --control)
+@property(strong) NSMutableArray *waiters; // run when the page finishes loading
+@property BOOL agent;                // an AI agent has used this tab
 @end
 @implementation PVTab
 @end
@@ -93,6 +100,10 @@ static NSString *PanelURL(NSInteger port) {
     if (gRules) [cfg.userContentController addContentRuleList:gRules];
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     if (@available(macOS 12.3, *)) cfg.preferences.elementFullscreenEnabled = YES;
+    if (gControl) { // the agent can ask what went wrong: console errors, failed loads
+        [cfg.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kRecorder
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    }
     return cfg;
 }
 
@@ -154,12 +165,13 @@ static NSString *PanelURL(NSInteger port) {
     _address.cell.scrollable = YES;
     _address.cell.usesSingleLineMode = YES;
 
-    NSTextField *badge = [NSTextField labelWithString:gViaHome ? @"private · via home" : @"private"];
+    NSTextField *badge = [NSTextField labelWithString:gControl ? @"private · AI agent" : gViaHome ? @"private · via home" : @"private"];
     badge.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
-    badge.textColor = [NSColor systemGreenColor];
+    badge.textColor = gControl ? [NSColor systemOrangeColor] : [NSColor systemGreenColor];
     badge.toolTip = gViaHome
         ? @"Nothing is saved, trackers are blocked, and every page loads through your home machine over localplace Circuit."
         : @"Nothing is saved. Cookies, cache and history are wiped when privvy quits. Trackers are blocked.";
+    if (gControl) badge.toolTip = @"An AI agent can use this window through localplace: tabs marked ● are ones it used. Nothing is saved. Close the window to stop it.";
     badge.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSButton *acct = PVAccountButton(); // one account for localplace and privvy (account_darwin.m)
@@ -232,6 +244,8 @@ static NSString *PanelURL(NSInteger port) {
 
 - (PVTab *)addTab:(NSURLRequest *)req configuration:(WKWebViewConfiguration *)cfg select:(BOOL)sel {
     PVTab *t = [PVTab new];
+    t.tid = ++gNextTabID;
+    t.waiters = [NSMutableArray new];
     t.web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg ?: [PVWindow freshConfiguration]];
     t.web.navigationDelegate = self;
     t.web.UIDelegate = self;
@@ -352,7 +366,7 @@ static NSString *PanelURL(NSInteger port) {
     PVTab *t = [self tabForView:obj];
     if (!t) return;
     NSString *title = t.web.title.length ? t.web.title : (t.web.URL.host ?: @"New tab");
-    t.label.title = title;
+    t.label.title = t.agent ? [@"● " stringByAppendingString:title] : title;
     t.chip.toolTip = t.web.URL.absoluteString ?: title;
     if (t == _current) [self syncAddress];
     if ([key isEqualToString:@"URL"]) [self findPanel:t];
@@ -440,8 +454,17 @@ static NSString *PanelURL(NSInteger port) {
     if (w == _side) return;
     if (w == self.web) { self.edited = NO; [self syncAddress]; }
 }
-- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { if (w == self.web) [self syncAddress]; }
+- (void)pageDone:(WKWebView *)w {
+    PVTab *t = [self tabForView:w];
+    if (!t.waiters.count) return;
+    NSArray *ws = [t.waiters copy];
+    [t.waiters removeAllObjects];
+    for (void (^b)(void) in ws) b();
+}
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { if (w == self.web) [self syncAddress]; [self pageDone:w]; }
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { [self pageDone:w]; }
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+    if (e.code != NSURLErrorCancelled) dispatch_async(dispatch_get_main_queue(), ^{ [self pageDone:w]; });
     if (e.code == NSURLErrorCancelled || w == _side) return;
     NSString *html = [NSString stringWithFormat:
         @"<html><head><meta name='color-scheme' content='dark'></head><body style='margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 -apple-system;color:rgba(214,222,240,.7);"
@@ -739,4 +762,195 @@ int privvyRun(const char *startURL, const char *rulesJSON, const char *version, 
         [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
     }
     return 0;
+}
+
+// ---------------------------------------------------------------- control
+//
+// privvy --control: localplace drives this window for an AI agent, the way a
+// person would. Commands arrive as JSON from privvy's control server (Go,
+// 127.0.0.1 with a token, control.go) and run here on the main thread; each
+// answers once with JSON (privvyControlDone).
+
+// What an agent needs to use a page: visible text, and the things it can act
+// on, named the way kStep finds them (text, label or placeholder).
+static NSString *const kRead = @"(function(max){function vis(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'}"
+"function name(e){var bv=e.tagName==='INPUT'&&/^(submit|button|reset)$/i.test(e.type)?e.value:'';var l=e.labels&&e.labels[0]?e.labels[0].innerText:'';return ((e.innerText||bv||l||e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.title||e.name||e.id||'')+'').trim().replace(/\\s+/g,' ').slice(0,80)}"
+"var els=[],n=0;document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[contenteditable=true],summary').forEach(function(e){if(n>=120||!vis(e))return;n++;"
+"var k=e.tagName.toLowerCase(),o={kind:e.getAttribute('role')||(k==='input'?(e.type||'text'):k),name:name(e)};if(k==='a')o.href=e.href;if(k==='input'||k==='textarea'||k==='select'){if(e.type==='password')o.value=e.value?'(set)':'';else if(e.type==='checkbox'||e.type==='radio')o.checked=e.checked;else o.value=String(e.value||'').slice(0,80)}if(e.disabled)o.disabled=true;els.push(o)});"
+"var t=((document.body&&document.body.innerText)||'').replace(/\\n{3,}/g,'\\n\\n');return JSON.stringify({url:location.href,title:document.title,text:t.slice(0,max),truncated:t.length>max,elements:els})})";
+
+static void Reply(long long rid, NSDictionary *d) {
+    NSData *b = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
+    NSString *s = b ? [[NSString alloc] initWithData:b encoding:NSUTF8StringEncoding] : @"{\"error\":\"could not encode the answer\"}";
+    privvyControlDone(rid, (char *)s.UTF8String);
+}
+
+static PVWindow *ControlWindow(void) {
+    PVWindow *w = gWindows.lastObject;
+    if (!w) w = [[PVWindow alloc] initWithRequest:nil configuration:nil];
+    return w;
+}
+
+static NSArray *TabList(PVWindow *w) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (PVTab *t in w.tabs) {
+        [out addObject:@{ @"tab": @(t.tid), @"url": t.web.URL.absoluteString ?: @"", @"title": t.web.title ?: @"",
+                          @"active": @(t == w.current), @"loading": @(t.web.isLoading) }];
+    }
+    return out;
+}
+
+static void MarkAgent(PVTab *t) {
+    if (t.agent) return;
+    t.agent = YES;
+    t.label.title = [@"● " stringByAppendingString:t.label.title ?: @"tab"];
+    t.chip.toolTip = @"An AI agent is using this tab";
+}
+
+// After an action: wait for a page that started loading to finish (up to
+// timeout), then answer where the tab ended up.
+static void AfterLoad(PVTab *t, double settle, double timeout, void (^done)(void)) {
+    __block BOOL fired = NO;
+    void (^once)(void) = ^{ if (fired) return; fired = YES; done(); };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(settle * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!t.web.isLoading) { once(); return; }
+        [t.waiters addObject:once];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), once);
+    });
+}
+
+static NSDictionary *Where(PVTab *t, NSDictionary *more) {
+    NSMutableDictionary *d = [@{ @"tab": @(t.tid), @"url": t.web.URL.absoluteString ?: @"", @"title": t.web.title ?: @"",
+                                 @"loading": @(t.web.isLoading) } mutableCopy];
+    if (more) [d addEntriesFromDictionary:more];
+    return d;
+}
+
+static void Control(long long rid, NSDictionary *c) {
+    NSString *op = [c[@"op"] isKindOfClass:NSString.class] ? c[@"op"] : @"";
+    PVWindow *w = ControlWindow();
+    PVTab *t = w.current;
+    if ([c[@"tab"] respondsToSelector:@selector(integerValue)] && [c[@"tab"] integerValue] > 0) {
+        t = nil;
+        for (PVTab *o in w.tabs) if (o.tid == [c[@"tab"] integerValue]) t = o;
+        if (!t) { Reply(rid, @{ @"error": [NSString stringWithFormat:@"no tab %@ (it may have been closed): use tabs to list them", c[@"tab"]] }); return; }
+    }
+    NSString *url = [c[@"url"] isKindOfClass:NSString.class] ? Normalize(c[@"url"]) : @"";
+
+    if ([op isEqualToString:@"tabs"]) { Reply(rid, @{ @"tabs": TabList(w) }); return; }
+
+    if ([op isEqualToString:@"open"]) {
+        BOOL bg = [c[@"background"] boolValue];
+        NSURL *u = url.length ? [NSURL URLWithString:url] : nil;
+        PVTab *n = [w addTab:(u ? [NSURLRequest requestWithURL:u] : nil) configuration:nil select:!bg];
+        MarkAgent(n);
+        AfterLoad(n, 0.3, 20, ^{ Reply(rid, Where(n, nil)); });
+        return;
+    }
+    if (!t) { Reply(rid, @{ @"error": @"no tab open: use open" }); return; }
+    MarkAgent(t);
+
+    if ([op isEqualToString:@"select"]) { [w selectTab:t]; Reply(rid, Where(t, nil)); return; }
+    if ([op isEqualToString:@"close"]) {
+        NSInteger id = t.tid;
+        [w closeTab:t];
+        Reply(rid, @{ @"closed": @(id), @"tabs": gWindows.count ? TabList(w) : @[] });
+        return;
+    }
+    if ([op isEqualToString:@"navigate"]) {
+        NSURL *u = url.length ? [NSURL URLWithString:url] : nil;
+        if (!u) { Reply(rid, @{ @"error": @"give a url" }); return; }
+        [t.web loadRequest:[NSURLRequest requestWithURL:u]];
+        AfterLoad(t, 0.3, 20, ^{ Reply(rid, Where(t, nil)); });
+        return;
+    }
+    if ([op isEqualToString:@"back"] || [op isEqualToString:@"forward"] || [op isEqualToString:@"reload"]) {
+        if ([op isEqualToString:@"back"]) [t.web goBack]; else if ([op isEqualToString:@"forward"]) [t.web goForward]; else [t.web reload];
+        AfterLoad(t, 0.3, 20, ^{ Reply(rid, Where(t, nil)); });
+        return;
+    }
+    if ([op isEqualToString:@"step"]) {
+        NSDictionary *st = [c[@"step"] isKindOfClass:NSDictionary.class] ? c[@"step"] : @{};
+        id wait = st[@"wait"];
+        if (wait && st.count == 1) {
+            if ([wait isKindOfClass:NSString.class] && [wait length]) { // wait for text to show up, up to 10s
+                NSString *q = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:wait options:NSJSONWritingFragmentsAllowed error:nil] encoding:NSUTF8StringEncoding];
+                NSString *js = [NSString stringWithFormat:@"(function(q){return ((document.body&&document.body.innerText)||'').toLowerCase().indexOf(q.toLowerCase())>=0})(%@)", q];
+                __block int tries = 0;
+                __block void (^poll)(void);
+                __weak __block void (^weakPoll)(void);
+                poll = ^{
+                    [t.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+                        if ([r boolValue]) { Reply(rid, Where(t, @{ @"result": @{ @"ok": @YES, @"did": [@"saw " stringByAppendingString:wait] } })); return; }
+                        if (++tries >= 40) { Reply(rid, Where(t, @{ @"result": @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"\"%@\" didn't show up in 10 seconds", wait] } })); return; }
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), weakPoll);
+                    }];
+                };
+                weakPoll = poll;
+                poll();
+                return;
+            }
+            double ms = MIN(MAX([wait doubleValue], 0), 10000);
+            AfterLoad(t, ms / 1000.0, 15, ^{ Reply(rid, Where(t, @{ @"result": @{ @"ok": @YES, @"did": @"waited" } })); });
+            return;
+        }
+        NSData *sj = [NSJSONSerialization dataWithJSONObject:st options:0 error:nil];
+        NSString *js = [NSString stringWithFormat:@"%@(%@)", kStep, [[NSString alloc] initWithData:sj encoding:NSUTF8StringEncoding]];
+        [t.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+            id res = nil;
+            if ([r isKindOfClass:NSString.class]) res = [NSJSONSerialization JSONObjectWithData:[r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (!res) res = @{ @"ok": @NO, @"error": e.localizedDescription ?: @"the page didn't answer" };
+            AfterLoad(t, 0.5, 15, ^{ Reply(rid, Where(t, @{ @"result": res })); });
+        }];
+        return;
+    }
+    if ([op isEqualToString:@"read"]) {
+        NSInteger max = [c[@"max"] integerValue] > 0 ? MIN([c[@"max"] integerValue], 60000) : 12000;
+        [t.web evaluateJavaScript:[NSString stringWithFormat:@"%@(%ld)", kRead, (long)max] completionHandler:^(id r, NSError *e) {
+            id d = [r isKindOfClass:NSString.class] ? [NSJSONSerialization JSONObjectWithData:[r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+            Reply(rid, d ? Where(t, @{ @"page": d }) : @{ @"error": e.localizedDescription ?: @"couldn't read this page" });
+        }];
+        return;
+    }
+    if ([op isEqualToString:@"problems"]) {
+        [t.web evaluateJavaScript:kCollect completionHandler:^(id r, NSError *e) {
+            id d = [r isKindOfClass:NSString.class] ? [NSJSONSerialization JSONObjectWithData:[r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+            Reply(rid, d ? Where(t, @{ @"problems": d }) : @{ @"error": e.localizedDescription ?: @"couldn't check this page" });
+        }];
+        return;
+    }
+    if ([op isEqualToString:@"screenshot"]) {
+        WKSnapshotConfiguration *cfg = [WKSnapshotConfiguration new];
+        if (t.web.bounds.size.width > 1280) cfg.snapshotWidth = @1280;
+        [t.web evaluateJavaScript:kSettle completionHandler:^(id r0, NSError *e0) {
+            [t.web takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {
+                CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+                if (!cg) { Reply(rid, @{ @"error": err.localizedDescription ?: @"couldn't take a screenshot (is the window on screen?)" }); return; }
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+                NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                Reply(rid, Where(t, @{ @"png": [png base64EncodedStringWithOptions:0] }));
+            }];
+        }];
+        return;
+    }
+    if ([op isEqualToString:@"eval"]) {
+        NSString *code = [c[@"js"] isKindOfClass:NSString.class] ? c[@"js"] : @"";
+        NSString *body = @"try{var v=await (0,eval)(code);return JSON.stringify({value:v===undefined?null:v})}catch(e){return JSON.stringify({error:String(e)})}";
+        [t.web callAsyncJavaScript:body arguments:@{ @"code": code } inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:^(id r, NSError *e) {
+            id d = [r isKindOfClass:NSString.class] ? [NSJSONSerialization JSONObjectWithData:[r dataUsingEncoding:NSUTF8StringEncoding] options:NSJSONReadingFragmentsAllowed error:nil] : nil;
+            Reply(rid, Where(t, d ? @{ @"eval": d } : @{ @"eval": @{ @"error": e.localizedDescription ?: @"no answer (the value may not be JSON)" } }));
+        }];
+        return;
+    }
+    Reply(rid, @{ @"error": [NSString stringWithFormat:@"unknown op %@", op] });
+}
+
+void privvyControl(long long rid, const char *json) {
+    NSData *b = [NSData dataWithBytes:json length:strlen(json)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *c = [NSJSONSerialization JSONObjectWithData:b options:0 error:nil];
+        if (![c isKindOfClass:NSDictionary.class]) { Reply(rid, @{ @"error": @"bad command" }); return; }
+        Control(rid, c);
+    });
 }

@@ -78,6 +78,7 @@ func main() {
 			return
 		}
 	}
+	args = takeControl(args)
 	args, err := takeProxy(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
@@ -119,6 +120,13 @@ func main() {
 		runSnapshot(snap, start)
 		return
 	}
+	if controlFile != "" {
+		if err := startControl(); err != nil {
+			fmt.Fprintln(os.Stderr, "privvy:", err)
+			os.Exit(1)
+		}
+		controlOn()
+	}
 	if err := run(start, blockRulesJSON()); err != nil {
 		fmt.Fprintln(os.Stderr, "privvy:", err)
 		os.Exit(1)
@@ -139,6 +147,10 @@ when you quit. Trackers and ad networks are blocked. No account, no telemetry.
                          load the page in a hidden clean window and save a
                          screenshot plus shot.json: console errors, failed
                          requests, layout problems (macOS; used by localplace)
+
+  privvy --control FILE [site]
+                         let an AI agent use this window through localplace
+                         (macOS; localplace's browser tools start it this way)
 
   privvy --proxy socks5://127.0.0.1:PORT [site]
                          browse through a local proxy (localplace Pro's
