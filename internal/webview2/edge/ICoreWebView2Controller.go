@@ -132,3 +132,12 @@ func (i *ICoreWebView2Controller) MoveFocus(reason uintptr) error {
 	}
 	return nil
 }
+
+// Close ends the web view (privvy: closing a tab).
+func (i *ICoreWebView2Controller) Close() error {
+	_, _, err := i.vtbl.Close.Call(uintptr(unsafe.Pointer(i)))
+	if err != windows.ERROR_SUCCESS {
+		return err
+	}
+	return nil
+}

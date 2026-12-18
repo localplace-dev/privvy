@@ -155,6 +155,14 @@ type rect struct{ left, top, right, bottom int32 }
 
 type app struct {
 	hwnd, webHost, address, back, forward, reload, badge uintptr
+	plus, sideBtn, sideHost, inst                        uintptr
+	tabs                                                 []*tab
+	cur                                                  *tab
+	nextID                                               int
+	side                                                 *edge.Chromium // the lane sidebar
+	sideURL                                              string
+	sideWanted, sideOpen                                 bool
+	panels                                               chan panelResult
 	account                                              uintptr // the localplace account button
 	editProc                                             uintptr
 	font                                                 uintptr
@@ -185,11 +193,12 @@ func run(start, rules string) error {
 	if err != nil {
 		return err
 	}
-	a := &app{dataDir: dir, zoom: 1}
+	a := &app{dataDir: dir, zoom: 1, sideWanted: true, panels: make(chan panelResult, 16)}
 	theApp = a
 	defer a.wipeDisk()
 
 	inst, _, _ := pGetModuleHandleW.Call(0)
+	a.inst = inst
 	cursor, _, _ := pLoadCursorW.Call(0, 32512) // IDC_ARROW
 	icon := a.loadIcon()
 	cls := wndClassEx{
@@ -236,8 +245,11 @@ func run(start, rules string) error {
 	a.badge = a.child("STATIC", badge, ssCenterImage, 0)
 	a.account = a.child("BUTTON", "Sign in", wsTabStop|bsPushButton, idAccount)
 	a.refreshAccount()
-	a.webHost, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("PrivvyWebHost"))), 0,
-		wsChild|wsVisible|wsClipChildren, 0, 0, 10, 10, a.hwnd, 0, inst, 0)
+	a.plus = a.child("BUTTON", "+", bsPushButton, idNewTab)
+	a.sideBtn = a.child("BUTTON", "Sidebar", bsPushButton, idSidebar)
+	pShowWindow.Call(a.sideBtn, swHide)
+	a.sideHost, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("PrivvyWebHost"))), 0,
+		wsChild|wsClipChildren, 0, 0, 10, 10, a.hwnd, 0, inst, 0)
 	a.editProc, _, _ = pSetWindowLongPtrW.Call(a.address, gwlpWndProc, syscall.NewCallback(editProc))
 	a.buildMenu()
 
@@ -251,24 +263,20 @@ func run(start, rules string) error {
 		// through the proxy too.
 		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--proxy-server="+proxyURL)
 	}
-	a.web = edge.NewChromium()
-	a.web.DataPath = dir
-	a.web.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny) // no camera/mic/location prompts by default
-	a.web.NavigationCompletedCallback = func(*edge.ICoreWebView2, *edge.ICoreWebView2NavigationCompletedEventArgs) { a.sync() }
-	a.web.AcceleratorKeyCallback = a.accelerator
-	a.web.WebResourceRequestedCallback = a.filter
-	if !a.web.Embed(a.webHost) {
-		return errors.New("Microsoft Edge WebView2 runtime not found; install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703")
+	// One page per line (privvy --tabs): the first is selected, the rest open behind it.
+	urls := strings.Split(start, "\n")
+	first, err := a.newTab(urls[0], true)
+	if err != nil {
+		return err
 	}
-	a.web.Resize()
-	if wv := a.web.WebView(); wv != nil {
-		_ = wv.AddWebResourceRequestedFilter("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+	for _, u := range urls[1:] {
+		if u != "" {
+			if _, err := a.newTab(u, false); err != nil {
+				return err
+			}
+		}
 	}
-	if s, err := a.web.GetSettings(); err == nil {
-		_ = s.PutAreDevToolsEnabled(false)
-		_ = s.PutIsStatusBarEnabled(true)
-	}
-	a.web.Navigate(start)
+	a.selectTab(first)
 
 	var m msgT
 	for {
@@ -285,6 +293,8 @@ func run(start, rules string) error {
 	}
 	return nil
 }
+
+var errWebView2 = errors.New("Microsoft Edge WebView2 runtime not found; install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703")
 
 func (a *app) child(class, text string, style uintptr, id int) uintptr {
 	return a.childEx(0, class, text, style, id)
@@ -309,21 +319,39 @@ func (a *app) loadIcon() uintptr {
 func (a *app) layout() {
 	var r rect
 	pGetClientRect.Call(a.hwnd, uintptr(unsafe.Pointer(&r)))
-	bar, pad, btn, badge, acct := a.scale(40), a.scale(6), a.scale(34), a.scale(64), a.scale(110)
+	tabRow, bar, pad, btn, badge, acct := a.scale(34), a.scale(40), a.scale(6), a.scale(34), a.scale(64), a.scale(110)
+	side := int32(0)
+	if a.sideOpen {
+		side = a.scale(380)
+	}
+	sideBtn := int32(0)
+	if a.cur != nil && a.cur.panel != "" {
+		sideBtn = a.scale(70)
+	}
+	a.layoutTabs(r.right, pad, tabRow-pad)
 	h := bar - 2*pad
+	top := tabRow
 	x := pad
 	for _, b := range []uintptr{a.back, a.forward, a.reload} {
-		pMoveWindow.Call(b, uintptr(x), uintptr(pad), uintptr(btn), uintptr(h), 1)
+		pMoveWindow.Call(b, uintptr(x), uintptr(top+pad), uintptr(btn), uintptr(h), 1)
 		x += btn + a.scale(2)
 	}
 	x += pad
-	addrW := r.right - x - badge - acct - 3*pad
-	pMoveWindow.Call(a.address, uintptr(x), uintptr(pad), uintptr(addrW), uintptr(h), 1)
-	pMoveWindow.Call(a.badge, uintptr(r.right-acct-badge-2*pad), uintptr(pad), uintptr(badge), uintptr(h), 1)
-	pMoveWindow.Call(a.account, uintptr(r.right-acct-pad), uintptr(pad), uintptr(acct), uintptr(h), 1)
-	pMoveWindow.Call(a.webHost, 0, uintptr(bar), uintptr(r.right), uintptr(r.bottom-bar), 1)
-	if a.web != nil {
-		a.web.Resize()
+	addrW := r.right - x - badge - sideBtn - acct - 4*pad
+	pMoveWindow.Call(a.address, uintptr(x), uintptr(top+pad), uintptr(addrW), uintptr(h), 1)
+	pMoveWindow.Call(a.badge, uintptr(r.right-acct-sideBtn-badge-3*pad), uintptr(top+pad), uintptr(badge), uintptr(h), 1)
+	pMoveWindow.Call(a.sideBtn, uintptr(r.right-acct-sideBtn-2*pad), uintptr(top+pad), uintptr(sideBtn), uintptr(h), 1)
+	pMoveWindow.Call(a.account, uintptr(r.right-acct-pad), uintptr(top+pad), uintptr(acct), uintptr(h), 1)
+	page := top + bar
+	for _, t := range a.tabs {
+		pMoveWindow.Call(t.host, 0, uintptr(page), uintptr(r.right-side), uintptr(r.bottom-page), 1)
+		if t.web != nil {
+			t.web.Resize()
+		}
+	}
+	pMoveWindow.Call(a.sideHost, uintptr(r.right-side), uintptr(page), uintptr(side), uintptr(r.bottom-page), 1)
+	if a.side != nil {
+		a.side.Resize()
 	}
 }
 
@@ -339,10 +367,12 @@ func (a *app) buildMenu() {
 		pAppendMenuW.Call(bar, mfPopup, m, uintptr(unsafe.Pointer(u16(label))))
 	}
 	sub("&File", func(m uintptr) {
+		add(m, idNewTab, "New &Tab\tCtrl+T")
 		add(m, idNewWindow, "&New Window\tCtrl+N")
 		add(m, idOpenLocation, "&Open Location…\tCtrl+L")
 		sep(m)
-		add(m, idClose, "&Close and Wipe\tCtrl+W")
+		add(m, idCloseTab, "&Close Tab\tCtrl+W")
+		add(m, idClose, "Close Window and &Wipe\tCtrl+Shift+W")
 	})
 	sub("&Edit", func(m uintptr) {
 		add(m, idOpenLocation, "&Search or Enter Address\tCtrl+K")
@@ -353,6 +383,10 @@ func (a *app) buildMenu() {
 		add(m, idZoomIn, "Zoom &In\tCtrl++")
 		add(m, idZoomOut, "Zoom &Out\tCtrl+-")
 		add(m, idZoomReset, "&Actual Size\tCtrl+0")
+		sep(m)
+		add(m, idSidebar, "Lane &Sidebar\tCtrl+Shift+L")
+		add(m, idNextTab, "Ne&xt Tab\tCtrl+Tab")
+		add(m, idPrevTab, "&Previous Tab\tCtrl+Shift+Tab")
 	})
 	sub("&Go", func(m uintptr) {
 		add(m, idBack, "&Back\tAlt+Left")
@@ -386,6 +420,20 @@ func (a *app) command(id int) {
 		if wv != nil {
 			_ = wv.Reload()
 		}
+	case idNewTab:
+		if _, err := a.newTab("", true); err == nil {
+			a.command(idOpenLocation)
+		}
+	case idCloseTab:
+		if a.cur != nil {
+			a.closeTab(a.cur)
+		}
+	case idNextTab:
+		a.stepTab(1)
+	case idPrevTab:
+		a.stepTab(-1)
+	case idSidebar:
+		a.toggleSidebar()
 	case idHome:
 		a.web.Navigate("https://duckduckgo.com/")
 	case idOpenLocation:
@@ -415,8 +463,13 @@ func (a *app) command(id int) {
 	case idShortcuts:
 		a.info("Keyboard shortcuts",
 			"Ctrl+L / Ctrl+K\tAddress bar / search\n"+
+				"Ctrl+T\t\tNew tab\n"+
+				"Ctrl+W\t\tClose tab\n"+
+				"Ctrl+Tab\t\tNext tab (Shift: previous)\n"+
+				"Ctrl+1 … Ctrl+9\tGo to tab (9 = last)\n"+
+				"Ctrl+Shift+L\tLane sidebar (on localplace lanes)\n"+
 				"Ctrl+N\t\tNew window\n"+
-				"Ctrl+W\t\tClose and wipe\n"+
+				"Ctrl+Shift+W\tClose window and wipe\n"+
 				"Alt+Left / Alt+Right\tBack / Forward\n"+
 				"F5 / Ctrl+R\tReload\n"+
 				"Alt+Home\t\tHome (DuckDuckGo)\n"+
@@ -449,14 +502,20 @@ func (a *app) info(title, text string) {
 
 // wipeNow restarts with a brand-new empty profile, then deletes the old one.
 func (a *app) wipeNow() {
-	cur := ""
-	if wv := a.webview(); wv != nil {
-		cur, _ = wv.GetSource()
+	var open []string // every tab's page, reopened signed out
+	for _, t := range a.tabs {
+		if wv := t.web.WebView(); wv != nil {
+			if src, _ := wv.GetSource(); strings.HasPrefix(src, "http") {
+				open = append(open, src)
+			}
+		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		args := relaunchArgs()
-		if strings.HasPrefix(cur, "http") {
-			args = append(args, cur)
+		if len(open) > 1 {
+			args = append(append(args, "--tabs"), open...)
+		} else if len(open) == 1 {
+			args = append(args, open[0])
 		}
 		_ = exec.Command(exe, args...).Start()
 	}
@@ -479,6 +538,9 @@ func (a *app) sync() {
 		return
 	}
 	if src, err := wv.GetSource(); err == nil {
+		if src == "about:blank" {
+			src = "" // a new tab: an empty address bar, ready to type in
+		}
 		pSetWindowTextW.Call(a.address, uintptr(unsafe.Pointer(u16(src))))
 	}
 	title, _ := wv.GetDocumentTitle()
@@ -515,12 +577,26 @@ func keyDown(vk uintptr) bool {
 func (a *app) accelerator(vk uint) bool {
 	ctrl, alt, shift := keyDown(vkControl), keyDown(vkMenu), keyDown(vkShift)
 	switch {
-	case ctrl && (vk == 'L' || vk == 'K'):
+	case ctrl && !shift && (vk == 'L' || vk == 'K'):
 		a.command(idOpenLocation)
 	case ctrl && vk == 'N':
 		a.command(idNewWindow)
-	case ctrl && vk == 'W':
+	case ctrl && vk == 'T':
+		a.command(idNewTab)
+	case ctrl && shift && vk == 'W':
 		a.command(idClose)
+	case ctrl && vk == 'W':
+		a.command(idCloseTab)
+	case ctrl && vk == 0x09: // Tab
+		if shift {
+			a.stepTab(-1)
+		} else {
+			a.stepTab(1)
+		}
+	case ctrl && shift && vk == 'L':
+		a.toggleSidebar()
+	case ctrl && !shift && vk >= '1' && vk <= '9':
+		a.selectTabNumber(int(vk - '0'))
 	case ctrl && shift && vk == vkDelete:
 		a.command(idWipe)
 	case ctrl && vk == 'R', vk == vkF5:
@@ -540,7 +616,7 @@ func (a *app) accelerator(vk uint) bool {
 }
 
 // filter answers tracker requests with an empty 403 so they never leave the machine.
-func (a *app) filter(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
+func (a *app) filter(t *tab, req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
 	raw, err := req.GetUri()
 	if err != nil {
 		return
@@ -550,7 +626,7 @@ func (a *app) filter(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICore
 		return
 	}
 	page := ""
-	if wv := a.webview(); wv != nil {
+	if wv := t.web.WebView(); wv != nil {
 		if src, err := wv.GetSource(); err == nil {
 			if pu, err := url.Parse(src); err == nil {
 				page = pu.Hostname()
@@ -560,7 +636,7 @@ func (a *app) filter(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICore
 	if !blocked(u.Hostname(), u.Path, page) {
 		return
 	}
-	env := a.web.Environment()
+	env := t.web.Environment()
 	if env == nil {
 		return
 	}
@@ -578,12 +654,30 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmMove:
-		if a != nil && a.web != nil {
-			_ = a.web.NotifyParentWindowPositionChanged()
+		if a != nil {
+			for _, t := range a.tabs {
+				_ = t.web.NotifyParentWindowPositionChanged()
+			}
+			if a.side != nil {
+				_ = a.side.NotifyParentWindowPositionChanged()
+			}
 		}
+	case wmAppPanel:
+		if a != nil {
+			a.panelsArrived()
+		}
+		return 0
 	case wmCommand:
 		if a != nil {
 			id := int(wp & 0xFFFF)
+			if t, closeIt := a.tabByID(id); t != nil {
+				if closeIt {
+					a.closeTab(t)
+				} else {
+					a.selectTab(t)
+				}
+				return 0
+			}
 			if id != idAddress {
 				a.command(id)
 				return 0
@@ -602,8 +696,12 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 }
 
 func hostProc(hwnd, msg, wp, lp uintptr) uintptr {
-	if msg == wmSize && theApp != nil && theApp.web != nil {
-		theApp.web.Resize()
+	if msg == wmSize && theApp != nil {
+		if t := theApp.tabByHost(hwnd); t != nil && t.web != nil {
+			t.web.Resize()
+		} else if hwnd == theApp.sideHost && theApp.side != nil {
+			theApp.side.Resize()
+		}
 	}
 	r, _, _ := pDefWindowProcW.Call(hwnd, msg, wp, lp)
 	return r
