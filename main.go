@@ -102,6 +102,16 @@ func main() {
 		os.Exit(2)
 	}
 	start := normalize(strings.Join(args, " "))
+	if len(args) > 1 && args[0] == "--tabs" {
+		// privvy --tabs a.com b.com: one window, a tab each (localplace opens lanes this way).
+		var urls []string
+		for _, a := range args[1:] {
+			if u := normalize(a); u != "" {
+				urls = append(urls, u)
+			}
+		}
+		start = strings.Join(urls, "\n")
+	}
 	if start == "" {
 		start = "https://duckduckgo.com/"
 	}
@@ -120,6 +130,7 @@ const usage = `privvy - private browser you open from the terminal
   privvy                 open DuckDuckGo
   privvy example.com     open a site
   privvy best tacos      search DuckDuckGo
+  privvy --tabs a.com b.com   one window, a tab for each
 
 Nothing is saved: cookies, cache and history live in memory and are wiped
 when you quit. Trackers and ad networks are blocked. No account, no telemetry.

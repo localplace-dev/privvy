@@ -21,6 +21,9 @@ const accountGrace = 14 * 24 * time.Hour
 // localplacePath finds the localplace app: the one privvy ships inside, then
 // the usual places.
 func localplacePath() string {
+	if p := os.Getenv("PRIVVY_LOCALPLACE"); p != "" { // a specific localplace, e.g. a dev build
+		return p
+	}
 	if self, err := os.Executable(); err == nil {
 		// .../localplace.app/Contents/Resources/privvy.app/Contents/MacOS/privvy
 		if i := strings.Index(self, "/Contents/Resources/privvy.app/"); i > 0 {
