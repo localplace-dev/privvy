@@ -73,7 +73,7 @@ func main() {
 		case "-h", "--help", "help":
 			fmt.Println(usage)
 			return
-		case "-v", "--version", "version":
+		case "-v", "-version", "--version", "version":
 			fmt.Println("privvy " + version)
 			return
 		}

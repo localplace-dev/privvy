@@ -5,6 +5,13 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+
+// The space glass look shared with localplace: a dark, night-sky window.
+static void pvSpaceWindow(NSWindow *w) {
+    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    w.titlebarAppearsTransparent = YES;
+    w.backgroundColor = [NSColor colorWithSRGBRed:0.027 green:0.039 blue:0.11 alpha:1];
+}
 #include <stdlib.h>
 #include "_cgo_export.h"
 
@@ -128,8 +135,10 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
     if (e.code == NSURLErrorCancelled) return;
     NSString *html = [NSString stringWithFormat:
-        @"<html><body style='font:15px -apple-system;padding:48px;color:#888'>"
-        @"<h2 style='color:inherit'>Couldn't open this page</h2><p>%@</p></body></html>",
+        @"<html><head><meta name='color-scheme' content='dark'></head><body style='margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 -apple-system;color:rgba(214,222,240,.7);"
+        @"background:radial-gradient(700px 420px at 6%% -8%%,rgba(124,92,230,.38),transparent 62%%),radial-gradient(800px 480px at 98%% -12%%,rgba(56,112,236,.40),transparent 60%%),radial-gradient(1100px 360px at 50%% 118%%,rgba(255,156,100,.2),transparent 64%%),linear-gradient(180deg,#070a1c,#05060d 50%%,#080b18)'>"
+        @"<div style='max-width:460px;margin:24px;padding:28px 30px;border-radius:24px;border:1px solid rgba(255,255,255,.11);background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.025));box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 24px 60px -28px rgba(0,0,0,.8)'>"
+        @"<h2 style='margin:0 0 8px;color:#eef1f8;font-weight:800;letter-spacing:-.02em'>Couldn't open this page</h2><p style='margin:0'>%@</p></div></body></html>",
         [e.localizedDescription stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"]];
     [w loadHTMLString:html baseURL:nil];
     [self sync];
@@ -177,6 +186,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                              backing:NSBackingStoreBuffered defer:NO];
     self.win.title = @"privvy workspace · localplace";
+    pvSpaceWindow(self.win);
     self.win.delegate = self;
     self.win.releasedWhenClosed = NO;
     [self.win center];
@@ -186,7 +196,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
     // Our own tab bar, like a browser's: left-aligned tabs, private ones
     // with a lock and a close button, and + right after the last tab.
     NSVisualEffectView *strip = [NSVisualEffectView new];
-    strip.material = NSVisualEffectMaterialTitlebar;
+    strip.material = NSVisualEffectMaterialHUDWindow; // frosted, dark
     strip.blendingMode = NSVisualEffectBlendingModeWithinWindow;
     strip.translatesAutoresizingMaskIntoConstraints = NO;
     [root addSubview:strip];
@@ -213,7 +223,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
         [strip.topAnchor constraintEqualToAnchor:root.topAnchor],
         [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
         [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-        [strip.heightAnchor constraintEqualToConstant:38],
+        [strip.heightAnchor constraintEqualToConstant:42],
         [self.bar.leadingAnchor constraintEqualToAnchor:strip.leadingAnchor constant:10],
         [self.bar.trailingAnchor constraintLessThanOrEqualToAnchor:strip.trailingAnchor constant:-10],
         [self.bar.centerYAnchor constraintEqualToAnchor:strip.centerYAnchor],
