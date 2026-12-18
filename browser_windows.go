@@ -155,6 +155,7 @@ type rect struct{ left, top, right, bottom int32 }
 
 type app struct {
 	hwnd, webHost, address, back, forward, reload, badge uintptr
+	account                                              uintptr // the localplace account button
 	editProc                                             uintptr
 	font                                                 uintptr
 	web                                                  *edge.Chromium
@@ -233,6 +234,8 @@ func run(start, rules string) error {
 		badge = "private · via home"
 	}
 	a.badge = a.child("STATIC", badge, ssCenterImage, 0)
+	a.account = a.child("BUTTON", "Sign in", wsTabStop|bsPushButton, idAccount)
+	a.refreshAccount()
 	a.webHost, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("PrivvyWebHost"))), 0,
 		wsChild|wsVisible|wsClipChildren, 0, 0, 10, 10, a.hwnd, 0, inst, 0)
 	a.editProc, _, _ = pSetWindowLongPtrW.Call(a.address, gwlpWndProc, syscall.NewCallback(editProc))
@@ -306,7 +309,7 @@ func (a *app) loadIcon() uintptr {
 func (a *app) layout() {
 	var r rect
 	pGetClientRect.Call(a.hwnd, uintptr(unsafe.Pointer(&r)))
-	bar, pad, btn, badge := a.scale(40), a.scale(6), a.scale(34), a.scale(64)
+	bar, pad, btn, badge, acct := a.scale(40), a.scale(6), a.scale(34), a.scale(64), a.scale(110)
 	h := bar - 2*pad
 	x := pad
 	for _, b := range []uintptr{a.back, a.forward, a.reload} {
@@ -314,9 +317,10 @@ func (a *app) layout() {
 		x += btn + a.scale(2)
 	}
 	x += pad
-	addrW := r.right - x - badge - 2*pad
+	addrW := r.right - x - badge - acct - 3*pad
 	pMoveWindow.Call(a.address, uintptr(x), uintptr(pad), uintptr(addrW), uintptr(h), 1)
-	pMoveWindow.Call(a.badge, uintptr(r.right-badge-pad), uintptr(pad), uintptr(badge), uintptr(h), 1)
+	pMoveWindow.Call(a.badge, uintptr(r.right-acct-badge-2*pad), uintptr(pad), uintptr(badge), uintptr(h), 1)
+	pMoveWindow.Call(a.account, uintptr(r.right-acct-pad), uintptr(pad), uintptr(acct), uintptr(h), 1)
 	pMoveWindow.Call(a.webHost, 0, uintptr(bar), uintptr(r.right), uintptr(r.bottom-bar), 1)
 	if a.web != nil {
 		a.web.Resize()
@@ -424,9 +428,11 @@ func (a *app) command(id int) {
 				"• Wipe Now (Ctrl+Shift+Delete) starts over with a fresh, empty profile.\n"+
 				"• About 90 ad, analytics and fingerprinting networks are blocked.\n"+
 				"• Search goes to DuckDuckGo.\n"+
-				"• No account, no telemetry, no update pings.")
+				"• No telemetry, no update pings. The account button only reads your localplace sign-in on this computer.")
+	case idAccount:
+		a.accountClick()
 	case idAbout:
-		a.info("privvy "+version, "A private browser you open from the terminal.\n\nNothing is kept after you close it. Trackers are blocked. No account, no telemetry.")
+		a.info("privvy "+version, "A private browser you open from the terminal.\n\nNothing is kept after you close it. Trackers are blocked. No telemetry.")
 	}
 }
 
@@ -582,6 +588,10 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				a.command(id)
 				return 0
 			}
+		}
+	case wmActivate: // back from signing in (or out) in localplace: show it
+		if a != nil && wp&0xFFFF != 0 {
+			a.refreshAccount()
 		}
 	case wmDestroy:
 		pPostQuitMessage.Call(0)

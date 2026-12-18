@@ -32,8 +32,17 @@ func localplacePath() string {
 	}
 	home, _ := os.UserHomeDir()
 	var cands []string
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		cands = []string{"/Applications/localplace.app/Contents/MacOS/localplace", filepath.Join(home, "Applications/localplace.app/Contents/MacOS/localplace")}
+	case "windows":
+		// The localplace installer puts privvy.exe next to localplace.exe.
+		if self, err := os.Executable(); err == nil {
+			cands = append(cands, filepath.Join(filepath.Dir(self), "localplace.exe"))
+		}
+		if d := os.Getenv("LOCALAPPDATA"); d != "" {
+			cands = append(cands, filepath.Join(d, "Programs", "localplace", "localplace.exe"))
+		}
 	}
 	for _, c := range cands {
 		if _, err := os.Stat(c); err == nil {
