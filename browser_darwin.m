@@ -28,6 +28,16 @@ static NSInteger gNextTabID;
 extern NSString *const kRecorder, *const kCollect, *const kStep, *const kText, *const kSettle; // snapshot_darwin.m
 void privvySetControl(int on) { gControl = on != 0; }
 
+// The look, shared with localplace (look.go): space, classic or classic-dark.
+static NSString *gLook = @"space";
+static NSString *ReadLook(void) {
+    char *c = privvyLook();
+    NSString *s = c ? [NSString stringWithUTF8String:c] : @"space";
+    free(c);
+    return s;
+}
+static BOOL LookClassic(void) { return [gLook hasPrefix:@"classic"]; }
+
 static NSString *Normalize(NSString *typed) {
     char *out = privvyNormalize((char *)typed.UTF8String);
     NSString *s = out ? [NSString stringWithUTF8String:out] : @"";
@@ -57,6 +67,7 @@ static NSString *Normalize(NSString *typed) {
 @property(strong) PVTab *current;
 @property(strong) NSView *pages;     // every tab's page; only the current one shows
 @property(strong) NSStackView *strip;
+@property(strong) NSVisualEffectView *bar;
 @property(strong) NSTextField *address;
 @property(strong) NSButton *back, *forward, *reload, *sideButton;
 @property(strong) WKWebView *side;   // the lane sidebar (localplace: Talk and Lane)
@@ -71,6 +82,7 @@ static NSString *Normalize(NSString *typed) {
 - (void)load:(NSString *)url;
 - (void)focusAddress:(id)s;
 - (void)toggleSidebar:(id)s;
+- (void)applyLook;
 @end
 
 static NSButton *ToolButton(NSString *symbol, NSString *tip, id target, SEL action) {
@@ -135,6 +147,7 @@ static NSString *PanelURL(NSInteger port) {
 
     // Top: tabs in the title row, then the toolbar, on one frosted bar.
     NSVisualEffectView *bar = [NSVisualEffectView new];
+    _bar = bar;
     bar.material = NSVisualEffectMaterialHUDWindow;
     bar.blendingMode = NSVisualEffectBlendingModeWithinWindow;
     bar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -236,6 +249,7 @@ static NSString *PanelURL(NSInteger port) {
 
     [gWindows addObject:self];
     [self addTab:req configuration:cfg select:YES];
+    [self applyLook];
     [_window makeKeyAndOrderFront:nil];
     return self;
 }
@@ -319,16 +333,49 @@ static NSString *PanelURL(NSInteger port) {
 
 - (void)selectTab:(PVTab *)t {
     _current = t;
-    for (PVTab *o in _tabs) {
-        o.web.hidden = (o != t);
-        BOOL on = (o == t);
-        o.chip.layer.backgroundColor = on ? [NSColor colorWithWhite:1 alpha:0.13].CGColor : [NSColor colorWithWhite:1 alpha:0.04].CGColor;
-        o.label.contentTintColor = on ? NSColor.labelColor : NSColor.secondaryLabelColor;
-    }
+    for (PVTab *o in _tabs) o.web.hidden = (o != t);
+    [self styleTabs];
     self.edited = NO;
     [self syncAddress];
     [self syncSidebar];
     if (t.web.URL) [_window makeFirstResponder:t.web];
+}
+
+// Tabs: frosted pills in the space look; plain square tabs in the classic ones.
+- (void)styleTabs {
+    BOOL classic = LookClassic(), dark = [gLook isEqualToString:@"classic-dark"];
+    for (PVTab *o in _tabs) {
+        BOOL on = (o == _current);
+        o.chip.layer.cornerRadius = classic ? 0 : 8;
+        o.chip.layer.borderWidth = classic ? 1 : 0;
+        if (classic) {
+            NSColor *panel = dark ? [NSColor colorWithWhite:0.17 alpha:1] : NSColor.whiteColor;
+            NSColor *off = dark ? [NSColor colorWithWhite:0.13 alpha:1] : [NSColor colorWithWhite:0.90 alpha:1];
+            o.chip.layer.backgroundColor = (on ? panel : off).CGColor;
+            o.chip.layer.borderColor = (dark ? [NSColor colorWithWhite:0.33 alpha:1] : [NSColor colorWithWhite:0.68 alpha:1]).CGColor;
+        } else {
+            o.chip.layer.backgroundColor = on ? [NSColor colorWithWhite:1 alpha:0.13].CGColor : [NSColor colorWithWhite:1 alpha:0.04].CGColor;
+        }
+        o.label.contentTintColor = on ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    }
+}
+
+// applyLook: the window in the current look (space, classic, classic-dark).
+- (void)applyLook {
+    BOOL classic = LookClassic();
+    if (classic) {
+        BOOL dark = [gLook isEqualToString:@"classic-dark"];
+        _window.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        _window.backgroundColor = dark ? [NSColor colorWithWhite:0.125 alpha:1] : [NSColor colorWithWhite:0.94 alpha:1];
+        _bar.material = NSVisualEffectMaterialWindowBackground;
+        _address.bezelStyle = NSTextFieldSquareBezel;
+    } else {
+        pvSpaceWindow(_window);
+        _bar.material = NSVisualEffectMaterialHUDWindow;
+        _address.bezelStyle = NSTextFieldRoundedBezel;
+    }
+    [self styleTabs];
+    if (_side.URL) [_side reload]; // localplace serves the sidebar in the new look
 }
 
 - (void)closeTab:(PVTab *)t {
@@ -522,6 +569,25 @@ static PVWindow *KeyPV(void) {
 }
 
 @implementation PVApp
+// The Look menu (View): one setting with localplace; privvy follows it when
+// it's changed there too (checked whenever privvy comes to the front).
+- (void)pickLook:(NSMenuItem *)it {
+    NSArray *looks = @[ @"space", @"classic", @"classic-dark" ];
+    gLook = looks[MIN(MAX(it.tag, 0), 2)];
+    privvySetLook((char *)gLook.UTF8String);
+    for (PVWindow *w in gWindows) [w applyLook];
+}
+- (void)applicationDidBecomeActive:(NSNotification *)n {
+    NSString *now = ReadLook();
+    if (![now isEqualToString:gLook]) { gLook = now; for (PVWindow *w in gWindows) [w applyLook]; }
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)it {
+    if (it.action == @selector(pickLook:)) {
+        NSArray *looks = @[ @"space", @"classic", @"classic-dark" ];
+        it.state = [looks[MIN(MAX(it.tag, 0), 2)] isEqualToString:gLook] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    return YES;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -651,6 +717,17 @@ static void BuildMenus(PVApp *app) {
     [view addItem:Item(@"Zoom Out", @selector(zoomOut:), @"-", app)];
     [view addItem:Item(@"Actual Size", @selector(zoomReset:), @"0", app)];
     [view addItem:[NSMenuItem separatorItem]];
+    NSMenu *lookMenu = [[NSMenu alloc] initWithTitle:@"Look"];
+    NSArray *lookNames = @[ @"✦ Space", @"☀ Classic", @"☾ Classic Dark" ];
+    for (NSInteger i = 0; i < 3; i++) {
+        NSMenuItem *it = Item(lookNames[i], @selector(pickLook:), nil, app);
+        it.tag = i;
+        [lookMenu addItem:it];
+    }
+    NSMenuItem *lookItem = [[NSMenuItem alloc] initWithTitle:@"Look" action:nil keyEquivalent:@""];
+    lookItem.submenu = lookMenu;
+    [view addItem:lookItem];
+    [view addItem:[NSMenuItem separatorItem]];
     NSMenuItem *sb = Item(@"Lane Sidebar", @selector(toggleSidebar:), @"l", app);
     sb.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [view addItem:sb];
@@ -715,6 +792,7 @@ int privvyRun(const char *startURL, const char *rulesJSON, const char *version, 
             if (img) NSApp.applicationIconImage = img;
         }
         gWindows = [NSMutableArray new];
+        gLook = ReadLook();
         gStore = [WKWebsiteDataStore nonPersistentDataStore];
         if (proxyHost && proxyHost[0]) {
             if (@available(macOS 14.0, *)) {
