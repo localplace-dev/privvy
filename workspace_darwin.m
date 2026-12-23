@@ -152,6 +152,57 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
 - (void)webViewDidClose:(WKWebView *)w { [self.ws removeBrowseTab:self]; }
 @end
 
+// What goes wrong in an app's page, as it happens: console errors, crashes,
+// failed requests. Sent only to the localplace that opened this window, and
+// only for tabs it gave a report address.
+static NSString *const kPageErrors = @"(function(){if(window.__lpErr)return;window.__lpErr=1;"
+"var h=window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.lpErrors;if(!h)return;var n=0;"
+"function send(k,t,w){if(n++>300)return;try{h.postMessage({kind:k,text:String(t).slice(0,600),where:String(w||'').slice(0,300)})}catch(e){}}"
+"function str(a){return a instanceof Error?(a.name+': '+a.message):(typeof a==='object'&&a?(function(){try{return JSON.stringify(a)}catch(e){return String(a)}})():String(a))}"
+"send('load',location.pathname,'');"
+"var oe=console.error;console.error=function(){try{send('console',Array.prototype.map.call(arguments,str).join(' '))}catch(e){}return oe.apply(console,arguments)};"
+"addEventListener('error',function(e){if(e.target&&e.target!==window){var u=e.target.src||e.target.href;if(u)send('request','Could not load '+u);return}"
+"send('error',e.message||'Script error',(e.filename||'')+(e.lineno?':'+e.lineno:''))},true);"
+"addEventListener('unhandledrejection',function(e){send('error','Unhandled promise rejection: '+str(e.reason))});"
+"function path(u){try{var x=new URL(u,location.href);return x.origin===location.origin?x.pathname:x.origin+x.pathname}catch(e){return String(u)}}"
+"var f=window.fetch;if(f)window.fetch=function(i,o){var m=((o&&o.method)||(i&&i.method)||'GET').toUpperCase(),u=path(i&&i.url||i);"
+"return f.apply(this,arguments).then(function(r){if(r.status>=400)send('request',m+' '+u+' \u2192 '+r.status);return r},function(e){if(!e||e.name!=='AbortError')send('request',m+' '+u+' failed: '+(e&&e.message));throw e})};"
+"var X=XMLHttpRequest.prototype,xo=X.open;X.open=function(m,u){var x=this,q=String(m).toUpperCase()+' '+path(u);"
+"x.addEventListener('loadend',function(){if(x.status>=400)send('request',q+' \u2192 '+x.status)});x.addEventListener('error',function(){send('request',q+' failed')});return xo.apply(this,arguments)};"
+"})();";
+
+@interface PVErrorRelay : NSObject <WKScriptMessageHandler>
+@property(strong) NSURL *report;
+@property(strong) NSMutableArray *queue;
+@end
+
+@implementation PVErrorRelay
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+    if (![m.body isKindOfClass:[NSDictionary class]]) return;
+    NSMutableDictionary *d = [NSMutableDictionary new];
+    for (NSString *k in @[ @"kind", @"text", @"where" ]) { // the page wrote these: strings only, kept short
+        id v = m.body[k];
+        if (![v isKindOfClass:[NSString class]]) continue;
+        d[k] = [v length] > 700 ? [v substringToIndex:700] : v;
+    }
+    if (!self.queue) self.queue = [NSMutableArray new];
+    if (self.queue.count >= 100) return;
+    [self.queue addObject:d];
+    if (self.queue.count == 1) [self performSelector:@selector(flush) withObject:nil afterDelay:0.4];
+}
+- (void)flush {
+    NSData *body = [NSJSONSerialization dataWithJSONObject:@{ @"events": self.queue } options:0 error:nil];
+    [self.queue removeAllObjects];
+    if (!body) return;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:self.report];
+    r.HTTPMethod = @"POST";
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [r setValue:@"1" forHTTPHeaderField:@"X-Localplace"];
+    r.HTTPBody = body;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:r] resume];
+}
+@end
+
 @interface PVWorkspace ()
 @property(strong) NSWindow *win;
 @property(strong) WKWebsiteDataStore *browseStore; // private tabs: apart from the lanes
@@ -164,6 +215,9 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
 @property(strong) WKWebsiteDataStore *store;
 @property(strong) NSMutableDictionary<NSString *, NSTabViewItem *> *items;
 @property(strong) NSMutableDictionary<NSString *, WKWebView *> *apps;
+@property(strong) NSMutableDictionary<NSString *, NSString *> *loads; // per tab: which start of the app is shown
+@property(strong) NSString *title;
+@property BOOL isApps; // your apps, not an agent's lanes
 @property NSInteger focusSeq;
 @property NSMutableDictionary<NSValue *, NSNumber *> *panelWidth; // per split: what the user wants (380 until they drag)
 @property BOOL lost;
@@ -179,6 +233,8 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
     self.browse = [NSMutableArray new];
     self.items = [NSMutableDictionary new];
     self.apps = [NSMutableDictionary new];
+    self.loads = [NSMutableDictionary new];
+    self.title = @"privvy workspace · localplace";
     self.focusSeq = -1;
     self.panelWidth = [NSMutableDictionary new];
 
@@ -272,9 +328,19 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
     [t resume];
 }
 
-- (WKWebView *)webWithURL:(NSString *)url {
+// report, if any, is where this page's errors go: only back to the localplace
+// this window belongs to.
+- (WKWebView *)webWithURL:(NSString *)url report:(NSString *)report {
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = self.store;
+    NSURL *to = [report isKindOfClass:[NSString class]] ? [NSURL URLWithString:report] : nil;
+    if (to && [to.scheme isEqual:self.stateURL.scheme] && [to.host isEqual:self.stateURL.host] && [to.port isEqual:self.stateURL.port]) {
+        PVErrorRelay *relay = [PVErrorRelay new];
+        relay.report = to;
+        [cfg.userContentController addScriptMessageHandler:relay name:@"lpErrors"];
+        [cfg.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kPageErrors
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    }
     WKWebView *w = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 800) configuration:cfg];
     NSURL *u = [NSURL URLWithString:url];
     if (u) [w loadRequest:[NSURLRequest requestWithURL:u]];
@@ -286,11 +352,17 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
         // localplace's session ended (the agent disconnected): say so once.
         if (!self.lost && self.items.count + 1 > 0) {
             self.lost = YES;
-            self.win.title = @"privvy workspace · localplace session ended";
+            self.win.title = self.isApps ? @"privvy · localplace isn't running" : @"privvy workspace · localplace session ended";
         }
         return;
     }
-    if (self.lost) { self.lost = NO; self.win.title = @"privvy workspace · localplace"; }
+    if ([st[@"title"] isKindOfClass:[NSString class]] && ![self.title isEqualToString:st[@"title"]]) {
+        self.title = st[@"title"];
+        self.isApps = YES;
+        self.win.title = self.title;
+        self.empty.stringValue = @"No apps open.\nPress Open on one in localplace, or + to browse privately.";
+    }
+    if (self.lost) { self.lost = NO; self.win.title = self.title; }
     NSMutableSet *seen = [NSMutableSet new];
     BOOL changed = NO;
     for (NSDictionary *tab in st[@"tabs"]) {
@@ -305,8 +377,8 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
             split.vertical = YES;
             split.dividerStyle = NSSplitViewDividerStyleThin;
             split.delegate = self;
-            WKWebView *app = [self webWithURL:tab[@"url"]];
-            WKWebView *panel = [self webWithURL:tab[@"panel"]];
+            WKWebView *app = [self webWithURL:tab[@"url"] report:tab[@"report"]];
+            WKWebView *panel = [self webWithURL:tab[@"panel"] report:nil];
             [split addArrangedSubview:app];
             [split addArrangedSubview:panel];
             // Never let the panel collapse to nothing (tabs not on screen when
@@ -324,6 +396,14 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
             self.apps[name] = app;
         }
         if (![item.label isEqualToString:label]) { item.label = label; changed = YES; }
+        // An app that came back (or was asked to reload): show it again.
+        NSString *run = [NSString stringWithFormat:@"%@", tab[@"load"] ?: @""];
+        NSString *was = self.loads[name];
+        if (was && ![was isEqualToString:run]) {
+            NSURL *u = self.apps[name].URL ?: [NSURL URLWithString:tab[@"url"]];
+            if ([u.scheme hasPrefix:@"http"]) [self.apps[name] loadRequest:[NSURLRequest requestWithURL:u]];
+        }
+        self.loads[name] = run;
         NSString *branch = tab[@"branch"];
         item.toolTip = [NSString stringWithFormat:@"%@%@", ([branch isKindOfClass:[NSString class]] && branch.length) ? [branch stringByAppendingString:@" · "] : @"", tab[@"path"]];
     }
@@ -333,6 +413,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
             changed = YES;
             [self.items removeObjectForKey:name];
             [self.apps removeObjectForKey:name];
+            [self.loads removeObjectForKey:name];
         }
     }
     self.empty.hidden = self.tabs.numberOfTabViewItems > 0;
@@ -344,6 +425,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
         self.focusSeq = seq;
         NSTabViewItem *f = self.items[st[@"focus"]];
         if (f) [self.tabs selectTabViewItem:f];
+        if (f && self.isApps) { [self.win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
     }
     NSSplitView *vis = (NSSplitView *)self.tabs.selectedTabViewItem.view;
     if ([vis isKindOfClass:[NSSplitView class]]) [self placeDivider:vis];
@@ -409,7 +491,7 @@ static NSButton *WSButton(NSString *symbol, NSString *tip, id target, SEL action
             [self.bar setCustomSpacing:8 afterView:sep];
         }
         if (bt) divided = YES;
-        NSString *sym = bt ? @"lock.fill" : ([it.identifier isEqual:@"All lanes"] ? @"square.grid.2x2" : @"arrow.triangle.branch");
+        NSString *sym = bt ? @"lock.fill" : ([it.identifier isEqual:@"All lanes"] ? @"square.grid.2x2" : self.isApps ? @"app.dashed" : @"arrow.triangle.branch");
         NSButton *b = [NSButton buttonWithTitle:it.label image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
                                          target:self action:@selector(pickTab:)];
         b.imagePosition = NSImageLeading;
